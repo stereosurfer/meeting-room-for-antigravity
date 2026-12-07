@@ -1,0 +1,26 @@
+{
+  "command": "node",
+  "args": ["main.mjs"],
+  "restart_policy": "always",
+  "display_name": "Meeting Room",
+  "description": "Multi-conversation roundtable for Antigravity Desktop with Directed/Blind/Round-Robin turns, instant Stop-All, Goldfish red-team review, and four-column Markdown minutes.",
+  "has_web_ui": true,
+  "agent_permissions": {
+    "allows_user_interactions": false
+  },
+  "ui_config": {
+    "display_name": "Meeting Room",
+    "views": [
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "Meeting Room"
+      },
+      {
+        "path": "/?view=full",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_SIDEBAR",
+        "title": "Meeting Room"
+      }
+    ]
+  }
+}

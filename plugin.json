@@ -1,0 +1,12 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "meeting-room",
+  "displayName": "Meeting Room for Antigravity",
+  "version": "0.3.0",
+  "description": "Bring multiple existing Antigravity Desktop conversations into one roundtable with Directed, Blind, and Round-Robin modes, strict anti-runaway guardrails, Goldfish red-team review, four-column Markdown minutes, and approved writeback. Supports English & Traditional Chinese UI.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Open Meeting Room",
+    "Check Meeting Room status"
+  ]
+}

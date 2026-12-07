@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>會議室</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <script src="/preload.js"></script>
+</head>
+<body>
+  <!-- Compact Sidebar View (?view=sidebar) -->
+  <div id="sidebar-root" class="sidebar-root hidden">
+    <header class="mr-header">
+      <div class="mr-header-left">
+        <span class="mr-title" id="sb-meeting-title">會議室</span>
+        <span class="mr-status-pill" id="sb-status-pill">閒置</span>
+      </div>
+      <button id="sb-stop-btn" class="mr-btn mr-btn-danger hidden" type="button">停止本輪</button>
+    </header>
+    <div class="mr-note" id="sb-hint">
+      在右側輔助面板開啟「會議室」可拖曳對話入座與主持討論；這裡可即時查看席位並一鍵跳回原對話。
+    </div>
+    <div id="sb-seats" class="sb-seats"></div>
+  </div>
+
+  <!-- Full Aux Pane Workbench View (/) -->
+  <div id="app-root" class="app-root hidden">
+    <header class="mr-header">
+      <div class="mr-header-left">
+        <button id="toggle-pool-btn" class="mr-btn mr-btn-ghost" type="button" data-i18n="poolToggleBtn" data-i18n-title="poolToggleTitle" title="展開／收合左側對話池">對話池</button>
+        <select id="meeting-select" class="mr-title-select" data-i18n-aria-label="meetingSelectLabel" aria-label="切換會議室場次"></select>
+        <span class="mr-status-pill" id="meeting-status-pill">閒置</span>
+      </div>
+      <div class="mr-header-actions">
+        <button id="lang-toggle-btn" class="mr-btn mr-btn-ghost" type="button" aria-label="Switch UI language" title="Switch to English UI">EN</button>
+        <button id="new-meeting-btn" class="mr-btn" type="button" data-i18n="newMeetingBtn">＋ 新場次</button>
+        <button id="toggle-advanced-btn" class="mr-btn mr-btn-ghost" type="button" aria-expanded="false">進階功能</button>
+        <button id="stop-round-btn" class="mr-btn mr-btn-danger" type="button" data-i18n="stopRoundBtn" disabled>停止本輪</button>
+      </div>
+    </header>
+
+    <!-- Collapsible Advanced Menu (hidden by default so everyday UI stays simple) -->
+    <section id="advanced-bar" class="mr-advanced-bar hidden" data-i18n-aria-label="advancedBarLabel" aria-label="進階功能表">
+      <div class="mr-advanced-left">
+        <span class="mr-section-label" data-i18n="advancedBarLabel">進階功能表</span>
+        <button id="open-goldfish-btn" class="mr-btn mr-btn-sm" type="button" data-i18n="addGoldfishBtn">＋ 金魚紅隊席</button>
+        <button id="cross-review-btn" class="mr-btn mr-btn-sm" type="button" data-i18n="crossReviewBtn">二輪交叉互評</button>
+        <button id="open-minutes-btn" class="mr-btn mr-btn-sm" type="button" data-i18n="openMinutesBtn">四欄紀要與回寫</button>
+        <button id="open-cleanup-btn" class="mr-btn mr-btn-sm" type="button">清理金魚 (0)</button>
+      </div>
+      <button id="close-advanced-btn" class="mr-btn mr-btn-sm mr-btn-ghost" type="button" data-i18n="collapseBtn">收合</button>
+    </section>
+
+    <div id="stop-banner" class="mr-banner hidden"></div>
+
+    <div class="mr-workspace">
+      <!-- Left: Conversation Pool -->
+      <aside id="conv-pool" class="mr-pool">
+        <div class="mr-pool-head">
+          <div class="mr-section-label" data-i18n="poolHeading">既有對話池</div>
+          <button id="refresh-convs-btn" class="mr-btn mr-btn-sm" type="button" data-i18n="refreshBtn">重整</button>
+        </div>
+        <div class="mr-pool-controls">
+          <input id="pool-search" class="mr-input" type="search" data-i18n-placeholder="poolSearchPlaceholder" placeholder="搜尋對話標題或摘要…" />
+          <select id="pool-project-filter" class="mr-select" data-i18n-aria-label="projectFilterLabel" aria-label="依專案篩選對話">
+            <option value="all">全部專案</option>
+          </select>
+          <div class="mr-seg" role="group" data-i18n-aria-label="statusFilterGroup" aria-label="狀態篩選">
+            <button class="mr-seg-btn is-active" data-pool-filter="all" type="button" data-i18n="filterAll">全部</button>
+            <button class="mr-seg-btn" data-pool-filter="idle" type="button" data-i18n="filterIdle">閒置</button>
+            <button class="mr-seg-btn" data-pool-filter="running" type="button" data-i18n="filterRunning">忙碌</button>
+          </div>
+        </div>
+        <div id="pool-list" class="mr-pool-list"></div>
+      </aside>
+
+      <!-- Right: Meeting Room -->
+      <main class="mr-room">
+        <!-- Top Seat Dropzone -->
+        <section class="mr-seats-wrap">
+          <div class="mr-seats-head">
+            <span class="mr-section-label" data-i18n="seatsHeading">會議室席位（可拖曳排序）</span>
+            <span id="seats-count" class="mr-meta">0 席</span>
+          </div>
+          <div id="seat-strip" class="mr-seat-strip" data-i18n-aria-label="seatsAreaLabel" aria-label="會議室席位區"></div>
+        </section>
+
+        <!-- Busy Queue / Active Dispatch Strip -->
+        <section id="dispatch-strip" class="mr-dispatch-strip hidden"></section>
+
+        <!-- Stage Controls (Exposed, No Dropdowns) -->
+        <section class="mr-stage-bar">
+          <div class="mr-seg" role="group" data-i18n-aria-label="speechModeGroup" aria-label="發言模式">
+            <button class="mr-seg-btn" data-mode="directed" type="button" data-i18n="modeDirected">點名制</button>
+            <button class="mr-seg-btn" data-mode="blind" type="button" data-i18n="modeBlind">盲測第一輪</button>
+            <button class="mr-seg-btn" data-mode="round_robin" type="button" data-i18n="modeRoundRobin">輪流接力</button>
+          </div>
+          <div class="mr-seg" role="group" data-i18n-aria-label="viewModeGroup" aria-label="檢視模式">
+            <button class="mr-seg-btn" data-view="timeline" type="button" data-i18n="viewTimeline">群聊時間軸</button>
+            <button class="mr-seg-btn" data-view="compare" type="button" data-i18n="viewCompare">並排比較</button>
+          </div>
+        </section>
+
+        <!-- Stage Content -->
+        <section id="stage-body" class="mr-stage-body"></section>
+
+        <!-- Bottom Composer -->
+        <footer class="mr-composer">
+          <div class="mr-composer-top">
+            <label class="mr-check">
+              <input id="readonly-guard-check" type="checkbox" checked />
+              <span data-i18n="readonlyCheckLabel">預設唯讀討論護欄（僅分析建議，不修改檔案）</span>
+            </label>
+            <span id="composer-hint" class="mr-meta"></span>
+          </div>
+          <div class="mr-composer-row">
+            <textarea id="agenda-input" class="mr-textarea" rows="2" data-i18n-placeholder="agendaPlaceholder" placeholder="輸入議題或 @別名 / @all（Cmd/Ctrl + Enter 送出）…"></textarea>
+            <button id="send-round-btn" class="mr-btn mr-btn-primary" type="button" data-i18n="sendRoundBtn">送出議題</button>
+          </div>
+        </footer>
+      </main>
+    </div>
+  </div>
+
+  <dialog id="goldfish-dialog" class="mr-dialog" aria-labelledby="goldfish-dialog-title">
+    <div class="mr-dialog-card">
+      <div class="mr-dialog-head">
+        <h2 id="goldfish-dialog-title" class="mr-title" data-i18n="goldfishDialogTitle">召喚金魚紅隊席（零歷史空白對話）</h2>
+        <button id="gf-close-btn" class="mr-btn mr-btn-sm mr-btn-ghost" type="button">×</button>
+      </div>
+      <div class="mr-dialog-body">
+        <p class="mr-meta" data-i18n="goldfishDialogDesc">建立零歷史包袱的第三方臨時對話加入本場，專責破盲點與反例挑戰；散會時可從白名單彈窗勾選刪除，絕不影響既有對話。</p>
+        <label class="mr-field">
+          <span class="mr-section-label" data-i18n="goldfishAliasLabel">席位別名（選填）</span>
+          <input id="gf-alias-input" class="mr-input" type="text" data-i18n-placeholder="goldfishAliasPlaceholder" placeholder="留空則自動命名為「金魚紅隊 #1」…" />
+        </label>
+        <div class="mr-field">
+          <span class="mr-section-label" data-i18n="goldfishModelLabel">紅隊模型</span>
+          <div id="gf-model-presets" class="mr-preset-grid" role="group" data-i18n-aria-label="goldfishModelLabel" aria-label="紅隊模型"></div>
+        </div>
+        <label class="mr-field">
+          <span class="mr-section-label" data-i18n="goldfishPromptLabel">紅隊審查提示（選填）</span>
+          <textarea id="gf-role-input" class="mr-textarea" rows="3" data-i18n-placeholder="goldfishPromptPlaceholder" placeholder="你是零歷史第三方金魚紅隊，專注揭露隱含假設與盲點，禁止空泛附和。"></textarea>
+        </label>
+      </div>
+      <div class="mr-dialog-actions">
+        <button id="gf-cancel-btn" class="mr-btn" type="button" data-i18n="cancelBtn">取消</button>
+        <button id="gf-spawn-one-btn" class="mr-btn mr-btn-primary" type="button" data-i18n="goldfishSpawnOneBtn">建立 1 席金魚</button>
+        <button id="gf-spawn-dual-btn" class="mr-btn" type="button" data-i18n="goldfishSpawnDualBtn">一鍵雙模型紅隊 (2 席)</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="writeback-dialog" class="mr-dialog" aria-labelledby="wb-dialog-title">
+    <div class="mr-dialog-card">
+      <div class="mr-dialog-head">
+        <h2 id="wb-dialog-title" class="mr-title" data-i18n="writebackDialogTitle">預覽並核准回寫至原對話</h2>
+        <button id="wb-close-btn" class="mr-btn mr-btn-sm mr-btn-ghost" type="button">×</button>
+      </div>
+      <div class="mr-dialog-body">
+        <div class="mr-meta" id="wb-target-meta" data-i18n="writebackTargetMetaDefault">目標席位：-</div>
+        <div class="mr-meta" id="wb-file-meta"></div>
+        <pre id="wb-preview-text" class="wb-preview-box"></pre>
+        <label class="mr-check">
+          <input id="wb-approve-check" type="checkbox" />
+          <span data-i18n="writebackApproveCheck">我已審閱以上內容，核准派回原對話執行（此回合將解除唯讀討論護欄）</span>
+        </label>
+      </div>
+      <div class="mr-dialog-actions">
+        <button id="wb-cancel-btn" class="mr-btn" type="button" data-i18n="cancelBtn">取消</button>
+        <button id="wb-confirm-btn" class="mr-btn mr-btn-primary" type="button" data-i18n="writebackConfirmBtn" disabled>核准送出</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="cleanup-dialog" class="mr-dialog" aria-labelledby="cleanup-dialog-title">
+    <div class="mr-dialog-card">
+      <div class="mr-dialog-head">
+        <h2 id="cleanup-dialog-title" class="mr-title" data-i18n="cleanupDialogTitle">清理金魚紅隊臨時對話</h2>
+        <button id="cleanup-close-btn" class="mr-btn mr-btn-sm mr-btn-ghost" type="button">×</button>
+      </div>
+      <div class="mr-dialog-body">
+        <p class="mr-meta" data-i18n="cleanupDialogDesc">安全保護硬牆：此清單僅列出本場建立且登記於 SQLite 白名單的臨時金魚對話，絕不會包含任何你拖曳進來的既有對話。</p>
+        <div id="cleanup-list" class="cleanup-list"></div>
+      </div>
+      <div class="mr-dialog-actions">
+        <button id="cleanup-cancel-btn" class="mr-btn" type="button" data-i18n="cancelBtn">取消</button>
+        <button id="cleanup-confirm-btn" class="mr-btn mr-btn-danger" type="button" data-i18n="cleanupConfirmBtn">確認刪除已勾選</button>
+      </div>
+    </div>
+  </dialog>
+
+  <div id="toast" class="mr-toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="/i18n.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
