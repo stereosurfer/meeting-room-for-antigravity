@@ -7,6 +7,18 @@ Bring multiple existing Antigravity Desktop conversations into one live roundtab
 
 ---
 
+## Screenshots
+
+### Main Workbench (`EN` UI — Pool, Locked Seats, Goldfish Red-Team & Timeline)
+
+![Meeting Room for Antigravity — Main Workbench (English UI)](docs/images/ui-workbench-en.png)
+
+### Advanced Deliberation & Four-Column Minutes (`繁體中文` UI — Export & Approved Writeback)
+
+![Meeting Room for Antigravity — Advanced Deliberation and Four-Column Minutes (Traditional Chinese UI)](docs/images/ui-minutes-zh.png)
+
+---
+
 ## Features
 
 ### Everyday Core Workbench (`Phase 1`)
@@ -69,13 +81,31 @@ Persistent SQLite WAL state is stored in Antigravity's `ANTIGRAVITY_EXECUTABLE_D
 
 ---
 
-## Architecture Summary
+## Architecture
+
+### System Overview & Safety Guardrails
+
+![Meeting Room for Antigravity — System Architecture & Safety Guardrails](docs/images/architecture.png)
+
+### Deliberation Lifecycle
+
+```mermaid
+flowchart LR
+  A["Conversation Pool & Locked Seats"] --> B["Round 1 (Directed / Blind / Round-Robin)"]
+  B --> C["Optional Goldfish Red-Team (Zero-History)"]
+  C --> D["Round 2 Cross-Review"]
+  D --> E["Four-Column Minutes (.md Export)"]
+  E --> F["Human-Approved Writeback (Existing Seats Only)"]
+```
+
+### Repository Layout
 
 ```text
 meeting-room-for-antigravity/
 ├── plugin.json                        # Antigravity plugin manifest (Meeting Room for Antigravity)
 ├── LICENSE                            # MIT License
-├── assets/logo.svg                    # Plugin icon
+├── assets/logo.svg                    # Plugin icon (128x128 SVG with ~10% transparent padding)
+├── docs/images/                       # README screenshots & architecture diagram
 ├── sidecars/meeting_room/
 │   ├── package.json                   # ES module package metadata for sidecar runtime
 │   ├── sidecar.json                   # AUX_PANE (/) + SIDEBAR full-pane (/?view=full)
