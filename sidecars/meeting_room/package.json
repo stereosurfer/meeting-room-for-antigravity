@@ -1,0 +1,6 @@
+{
+  "name": "meeting_room",
+  "version": "0.3.0",
+  "type": "module",
+  "description": "Multi-conversation roundtable sidecar for Antigravity Desktop"
+}

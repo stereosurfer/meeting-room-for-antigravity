@@ -3,10 +3,26 @@
   "name": "meeting-room",
   "displayName": "Meeting Room for Antigravity",
   "version": "0.3.0",
-  "description": "Bring multiple existing Antigravity Desktop conversations into one roundtable with Directed, Blind, and Round-Robin modes, strict anti-runaway guardrails, Goldfish red-team review, four-column Markdown minutes, and approved writeback. Supports English & Traditional Chinese UI.",
+  "description": "Multi-conversation roundtable for Antigravity Desktop with Directed, Blind & Round-Robin modes, anti-runaway guardrails, Goldfish review, and minutes.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Open Meeting Room",
-    "Check Meeting Room status"
+    "Open Meeting Room in the side panel for this conversation",
+    "Check Meeting Room plugin status"
+  ],
+  "author": {
+    "name": "stereosurfer",
+    "url": "https://github.com/stereosurfer"
+  },
+  "homepage": "https://github.com/stereosurfer/meeting-room-for-antigravity",
+  "repository": "https://github.com/stereosurfer/meeting-room-for-antigravity",
+  "license": "MIT",
+  "keywords": [
+    "meeting-room",
+    "roundtable",
+    "multi-agent",
+    "sidecar",
+    "collaboration",
+    "bilingual"
   ]
 }

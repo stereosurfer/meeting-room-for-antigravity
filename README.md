@@ -46,6 +46,13 @@ Bring multiple existing Antigravity Desktop conversations into one live roundtab
 ## Installation & Validation
 
 ```bash
+# Install directly from GitHub
+agy plugin install https://github.com/stereosurfer/meeting-room-for-antigravity
+```
+
+Or install and verify from a local clone:
+
+```bash
 # 1. Run unit tests (Node.js 22+ required for node:sqlite)
 node --test tests/meeting_core.test.mjs
 
@@ -58,6 +65,8 @@ agy plugin install .
 
 After installing, open **Plugins → Meeting Room** in any conversation's side panel or **Meeting Room** in the left sidebar. No manual edits to `~/.gemini/config/config.json` are needed.
 
+Persistent SQLite WAL state is stored in Antigravity's `ANTIGRAVITY_EXECUTABLE_DATA_DIR` (`~/.gemini/antigravity/sidecar_data/meeting-room/meeting_room/data/`). The UI sidecar follows Antigravity Desktop's built-in `sidecar_sdk` + `ui_config` pattern (matching the bundled `swarm` plugin) alongside local `ConversationService` RPCs and `agentapi`.
+
 ---
 
 ## Architecture Summary
@@ -68,6 +77,7 @@ meeting-room-for-antigravity/
 ├── LICENSE                            # MIT License
 ├── assets/logo.svg                    # Plugin icon
 ├── sidecars/meeting_room/
+│   ├── package.json                   # ES module package metadata for sidecar runtime
 │   ├── sidecar.json                   # AUX_PANE (/) + SIDEBAR full-pane (/?view=full)
 │   ├── main.mjs                       # SidecarApp HTTP API & static asset host
 │   ├── lib/
