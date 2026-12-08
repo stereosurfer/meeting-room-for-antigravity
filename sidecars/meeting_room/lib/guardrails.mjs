@@ -41,6 +41,8 @@ function formatDeltaTranscript(deltaMessages, maxChars = GUARDRAILS.MAX_CONTEXT_
   const isEn = normalizeLang(lang) === 'en';
   const blocks = [];
   let used = 0;
+  const perMsgCap =
+    deltaMessages.length > 1 ? Math.max(1200, Math.floor(maxChars / deltaMessages.length)) : maxChars;
   for (const m of deltaMessages) {
     const speaker =
       m.sender_kind === 'user'
@@ -50,7 +52,10 @@ function formatDeltaTranscript(deltaMessages, maxChars = GUARDRAILS.MAX_CONTEXT_
         : isEn
           ? `Participant "${m.sender_label}"`
           : `與會者「${m.sender_label}」`;
-    const body = String(m.content || '').trim();
+    let body = String(m.content || '').trim();
+    if (deltaMessages.length > 1 && body.length > perMsgCap) {
+      body = `${body.slice(0, perMsgCap)}${isEn ? '… (truncated)' : '…（其餘略）'}`;
+    }
     const block = isEn ? `- ${speaker}:\n${body}` : `- ${speaker}：\n${body}`;
     if (used + block.length > maxChars) {
       const remain = Math.max(0, maxChars - used);

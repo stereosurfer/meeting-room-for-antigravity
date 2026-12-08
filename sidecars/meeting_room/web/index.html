@@ -34,6 +34,7 @@
       <div class="mr-header-actions">
         <button id="lang-toggle-btn" class="mr-btn mr-btn-ghost" type="button" aria-label="Switch UI language" title="Switch to English UI">EN</button>
         <button id="new-meeting-btn" class="mr-btn" type="button" data-i18n="newMeetingBtn">＋ 新場次</button>
+        <button id="end-meeting-btn" class="mr-btn mr-btn-ghost" type="button" data-i18n="endMeetingBtn" data-i18n-title="endMeetingTitle" title="結束並封存或刪除此會議室場次">結束會議室</button>
         <button id="toggle-advanced-btn" class="mr-btn mr-btn-ghost" type="button" aria-expanded="false">進階功能</button>
         <button id="stop-round-btn" class="mr-btn mr-btn-danger" type="button" data-i18n="stopRoundBtn" disabled>停止本輪</button>
       </div>
@@ -90,10 +91,13 @@
 
         <!-- Stage Controls (Exposed, No Dropdowns) -->
         <section class="mr-stage-bar">
-          <div class="mr-seg" role="group" data-i18n-aria-label="speechModeGroup" aria-label="發言模式">
-            <button class="mr-seg-btn" data-mode="directed" type="button" data-i18n="modeDirected">點名制</button>
-            <button class="mr-seg-btn" data-mode="blind" type="button" data-i18n="modeBlind">盲測第一輪</button>
-            <button class="mr-seg-btn" data-mode="round_robin" type="button" data-i18n="modeRoundRobin">輪流接力</button>
+          <div class="mr-stage-left">
+            <div class="mr-seg" role="group" data-i18n-aria-label="speechModeGroup" aria-label="發言模式">
+              <button class="mr-seg-btn" data-mode="directed" type="button" data-i18n="modeDirected">點名制</button>
+              <button class="mr-seg-btn" data-mode="blind" type="button" data-i18n="modeBlind">盲測第一輪</button>
+              <button class="mr-seg-btn" data-mode="round_robin" type="button" data-i18n="modeRoundRobin">輪流接力</button>
+            </div>
+            <button id="exchange-replies-btn" class="mr-btn mr-btn-sm mr-btn-primary" type="button" data-i18n="exchangeRepliesBtn" data-i18n-title="exchangeRepliesTitle" title="把各席最新回覆互相轉發給彼此，一鍵開始對談" disabled>互相回應</button>
           </div>
           <div class="mr-seg" role="group" data-i18n-aria-label="viewModeGroup" aria-label="檢視模式">
             <button class="mr-seg-btn" data-view="timeline" type="button" data-i18n="viewTimeline">群聊時間軸</button>
@@ -186,6 +190,30 @@
       <div class="mr-dialog-actions">
         <button id="cleanup-cancel-btn" class="mr-btn" type="button" data-i18n="cancelBtn">取消</button>
         <button id="cleanup-confirm-btn" class="mr-btn mr-btn-danger" type="button" data-i18n="cleanupConfirmBtn">確認刪除已勾選</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="end-meeting-dialog" class="mr-dialog" aria-labelledby="end-meeting-dialog-title">
+    <div class="mr-dialog-card">
+      <div class="mr-dialog-head">
+        <h2 id="end-meeting-dialog-title" class="mr-title" data-i18n="endMeetingDialogTitle">結束／關閉會議室</h2>
+        <button id="end-mtg-close-btn" class="mr-btn mr-btn-sm mr-btn-ghost" type="button">×</button>
+      </div>
+      <div class="mr-dialog-body">
+        <div class="mr-meta" id="end-mtg-summary"></div>
+        <p class="mr-meta" data-i18n="endMeetingSafetyNote">安全保護：結束封存或刪除場次紀錄只會關閉會議室本身，絕不會刪除你拖曳進來的任何既有 Antigravity 對話。</p>
+        <div id="end-mtg-goldfish-wrap" class="hidden">
+          <label class="mr-check">
+            <input id="end-mtg-cleanup-gf-check" type="checkbox" checked />
+            <span id="end-mtg-goldfish-label">同時清理本場臨時金魚對話</span>
+          </label>
+        </div>
+      </div>
+      <div class="mr-dialog-actions">
+        <button id="end-mtg-cancel-btn" class="mr-btn" type="button" data-i18n="cancelBtn">取消</button>
+        <button id="end-mtg-delete-btn" class="mr-btn mr-btn-danger" type="button" data-i18n="endMeetingDeleteBtn">刪除場次紀錄</button>
+        <button id="end-mtg-archive-btn" class="mr-btn mr-btn-primary" type="button" data-i18n="endMeetingArchiveBtn">結束並封存</button>
       </div>
     </div>
   </dialog>

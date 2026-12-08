@@ -341,9 +341,13 @@ export class AgyClient {
       }
       if (markerIdx !== -1) {
         let lastDoneReply = null;
+        let turnEndedByNextBoundary = false;
         for (let j = markerIdx + 1; j < lines.length; j += 1) {
           const item = lines[j];
-          if (item?.type === 'USER_INPUT') break;
+          if (item?.type === 'USER_INPUT' || item?.type === 'SYSTEM_MESSAGE') {
+            turnEndedByNextBoundary = true;
+            break;
+          }
           if (item?.type === 'ERROR_MESSAGE') {
             return {
               found: true,
@@ -352,7 +356,6 @@ export class AgyClient {
             };
           }
           if (
-            !isRunning &&
             item?.type === 'PLANNER_RESPONSE' &&
             item?.status === 'DONE' &&
             typeof item?.content === 'string' &&
@@ -369,7 +372,9 @@ export class AgyClient {
             };
           }
         }
-        if (lastDoneReply) return lastDoneReply;
+        if (lastDoneReply && (!isRunning || turnEndedByNextBoundary)) {
+          return lastDoneReply;
+        }
       }
       return null;
     };

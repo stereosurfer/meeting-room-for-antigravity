@@ -25,6 +25,7 @@ export class MeetingBus {
     this.activeWatchers = new Map(); // dispatchId -> timer/cancelled flag
     this.busyTimers = new Map(); // dispatchId -> timer
     this.meetingLangs = new Map(); // meetingId -> 'en' | 'zh-Hant'
+    this.dispatchDeliveredSeq = new Map(); // dispatchId -> snapshot seq included in prompt
     this.disposed = false;
   }
 
@@ -110,8 +111,9 @@ export class MeetingBus {
 
     const roundId = randomUUID();
     const epoch = this._getEpoch(meetingId);
+    const priorSnapshotSeq = this.store.getLatestMessageSeq(meetingId);
 
-    // Record the user's message first; each seat's delta starts up to (before) or including this message.
+    // Record the user's message first; each non-blind seat sees messages up to priorSnapshotSeq.
     const userMsg = this.store.appendMessage({
       meeting_id: meetingId,
       round_id: roundId,
@@ -131,6 +133,12 @@ export class MeetingBus {
       const seat = selectedSeats[idx];
       const turnId = randomUUID().slice(0, 8);
       const isDeferredRoundRobin = activeMode === 'round_robin' && idx > 0;
+      const isBlind = activeMode === 'blind';
+      const deltaMessages = isBlind
+        ? []
+        : this.store
+            .getDeltaMessages(meetingId, seat.last_seen_msg_seq, seat.conv_id, priorSnapshotSeq)
+            .filter((m) => !(m.round_id === roundId && m.sender_kind === 'user'));
       const initialPrompt = isDeferredRoundRobin
         ? ''
         : buildMeetingPrompt({
@@ -139,8 +147,8 @@ export class MeetingBus {
             turnId,
             seatAlias: seat.alias,
             agenda: cleanPrompt,
-            deltaMessages: this.store.getDeltaMessages(meetingId, seat.last_seen_msg_seq, seat.conv_id),
-            blindMode: activeMode === 'blind',
+            deltaMessages,
+            blindMode: isBlind,
             readOnly,
             isGoldfish: seat.is_temp_goldfish,
             rolePrompt: seat.role_prompt || '',
@@ -159,6 +167,9 @@ export class MeetingBus {
         status: 'queued_waiting',
         reason: isDeferredRoundRobin ? `輪流接力等待第 ${idx} 席完成` : '準備送出',
       });
+      if (!isDeferredRoundRobin) {
+        this.dispatchDeliveredSeq.set(d.id, isBlind ? 0 : priorSnapshotSeq);
+      }
       createdDispatches.push({ dispatch: d, seat, isDeferredRoundRobin, readOnly, agenda: cleanPrompt });
     }
 
@@ -234,13 +245,18 @@ export class MeetingBus {
         .listMessages(meeting.id, { limit: 50 })
         .reverse()
         .find((m) => m.round_id === d.round_id && m.sender_kind === 'user');
+      const snapshotSeq = this.store.getLatestMessageSeq(meeting.id);
+      const deltaMessages = this.store
+        .getDeltaMessages(meeting.id, seat.last_seen_msg_seq, seat.conv_id, snapshotSeq)
+        .filter((m) => !(m.round_id === d.round_id && m.sender_kind === 'user'));
+      this.dispatchDeliveredSeq.set(dispatchId, snapshotSeq);
       promptText = buildMeetingPrompt({
         meetingTitle: meeting.title,
         mode: meeting.mode,
         turnId: d.turn_id,
         seatAlias: seat.alias,
         agenda: roundUserMsg?.content || '',
-        deltaMessages: this.store.getDeltaMessages(meeting.id, seat.last_seen_msg_seq, seat.conv_id),
+        deltaMessages,
         blindMode: false,
         readOnly: true,
         isGoldfish: seat.is_temp_goldfish,
@@ -266,6 +282,7 @@ export class MeetingBus {
     if (this.disposed || this._getEpoch(d.meeting_id) !== (epoch ?? this._getEpoch(d.meeting_id))) return;
 
     if (!sendRes.ok) {
+      this.dispatchDeliveredSeq.delete(dispatchId);
       this.store.updateDispatch(dispatchId, {
         status: 'error',
         send_mode: sendRes.usedMode || 'failed',
@@ -276,9 +293,12 @@ export class MeetingBus {
       return;
     }
 
-    // Advance seat's seen cursor up to current latest message seq right as it receives this context
-    const latestSeq = this.store.getLatestMessageSeq(meeting.id);
-    this.store.updateSeat(seat.id, { last_seen_msg_seq: latestSeq });
+    // Advance seat cursor only to the exact snapshot seq actually included in this prompt
+    const deliveredSeq = this.dispatchDeliveredSeq.get(dispatchId) || 0;
+    this.dispatchDeliveredSeq.delete(dispatchId);
+    if (deliveredSeq > seat.last_seen_msg_seq) {
+      this.store.updateSeat(seat.id, { last_seen_msg_seq: deliveredSeq });
+    }
 
     this.store.updateDispatch(dispatchId, {
       status: 'waiting_reply',
@@ -344,7 +364,7 @@ export class MeetingBus {
           this.store.updateDispatch(dispatchId, { status: 'error', reason: reply.error || '回合錯誤' });
         } else {
           const meeting = this.store.getMeeting(current.meeting_id);
-          const msg = this.store.appendMessage({
+          this.store.appendMessage({
             meeting_id: current.meeting_id,
             round_id: current.round_id,
             turn_id: current.turn_id,
@@ -360,8 +380,6 @@ export class MeetingBus {
             send_mode: current.send_mode,
             status: 'done',
           });
-          // Mark seat as having seen its own message too so it won't echo itself next turn
-          this.store.updateSeat(current.seat_id, { last_seen_msg_seq: msg.seq });
           this.store.updateDispatch(dispatchId, { status: 'done', reason: '已完成發言' });
         }
         this._refreshMeetingIdleStatus(current.meeting_id);
@@ -418,10 +436,13 @@ export class MeetingBus {
   async forceSendDispatch(dispatchId) {
     const d = this.store.getDispatch(dispatchId);
     if (!d) return { ok: false, error: '找不到指定的排隊任務' };
-    if (d.status !== 'queued_busy' && d.status !== 'queued_waiting') {
+    if (d.status !== 'queued_busy' && d.status !== 'queued_waiting' && d.status !== 'stopped') {
       return { ok: false, error: `目前狀態（${d.status}）不需強制送出` };
     }
     this._clearDispatchTimers(dispatchId);
+    if (d.status === 'stopped') {
+      this.store.updateDispatch(dispatchId, { status: 'queued_waiting', reason: '使用者手動重新喚醒' });
+    }
     const epoch = this._getEpoch(d.meeting_id);
     this.store.updateMeeting(d.meeting_id, { status: 'running' });
     await this._dispatchSeat(dispatchId, { epoch, force: true, isManualUserTrigger: true });
@@ -600,6 +621,124 @@ export class MeetingBus {
         status: 'queued_waiting',
         reason: '準備進行第二輪交叉互評',
       });
+      const maxStanceSeq = Math.max(seat.last_seen_msg_seq, ...dossier.stances.map((m) => m.seq || 0));
+      this.dispatchDeliveredSeq.set(d.id, maxStanceSeq);
+      createdDispatches.push(d);
+    }
+
+    await Promise.all(
+      createdDispatches.map((d) =>
+        this._dispatchSeat(d.id, { epoch, force: false, isManualUserTrigger: true }),
+      ),
+    );
+
+    return {
+      ok: true,
+      roundId,
+      userMessage: userMsg,
+      dispatches: createdDispatches.map((d) => this.store.getDispatch(d.id)),
+    };
+  }
+
+  /**
+   * Dispatches peer replies directly to each participating seat so participants can respond to one another immediately.
+   */
+  async exchangeReplies({ meetingId, prompt = '', targetSeatIds = [], readOnly = true, lang = 'zh-Hant' } = {}) {
+    const normLang = normalizeLang(lang);
+    this.meetingLangs.set(meetingId, normLang);
+    const isEn = normLang === 'en';
+    const meeting = this.store.getMeeting(meetingId);
+    if (!meeting) {
+      return { ok: false, error: isEn ? 'Meeting room not found' : '找不到指定的會議室場次' };
+    }
+    const seats = this.store.listSeats(meetingId);
+    if (seats.length < 2) {
+      return {
+        ok: false,
+        error: isEn
+          ? 'At least 2 seated conversations are needed to exchange replies'
+          : '至少需要 2 個入座對話才能互相回應',
+      };
+    }
+    const seatMsgsExist = this.store
+      .listMessages(meetingId, { limit: 100 })
+      .some((m) => m.sender_kind === 'seat' && String(m.content || '').trim());
+    if (!seatMsgsExist) {
+      return {
+        ok: false,
+        error: isEn
+          ? 'No participant replies yet—send an opening agenda first'
+          : '目前尚無任何與會者回覆，請先送出第一輪議題',
+      };
+    }
+
+    const explicitSet = new Set(Array.isArray(targetSeatIds) ? targetSeatIds : []);
+    const selectedSeats = explicitSet.size > 0 ? seats.filter((s) => explicitSet.has(s.id)) : [...seats];
+    if (selectedSeats.length === 0) {
+      return { ok: false, error: isEn ? 'No matching target seats found' : '找不到符合的目標席位' };
+    }
+
+    const exchangeAgenda =
+      String(prompt || '').trim() ||
+      (isEn
+        ? 'Review the other participants’ latest replies above and respond directly to their concrete overlaps, disagreements, technical details, or open questions to move toward consensus.'
+        : '請直接閱讀上述其他與會者的最新回覆，針對具體交集、分歧、技術細節或待對齊問題互相回應，推動下一步共識。');
+
+    const roundId = randomUUID();
+    const epoch = this._getEpoch(meetingId);
+    const priorSnapshotSeq = this.store.getLatestMessageSeq(meetingId);
+
+    const userMsg = this.store.appendMessage({
+      meeting_id: meetingId,
+      round_id: roundId,
+      turn_id: roundId,
+      sender_kind: 'user',
+      sender_conv_id: '',
+      sender_label: isEn ? 'Host' : '主持人',
+      mode: 'directed',
+      content: exchangeAgenda,
+      status: 'done',
+    });
+
+    this.store.updateMeeting(meetingId, { mode: 'directed', status: 'running' });
+
+    const createdDispatches = [];
+    for (const seat of selectedSeats) {
+      const turnId = randomUUID().slice(0, 8);
+      let deltaMessages = this.store
+        .getDeltaMessages(meetingId, seat.last_seen_msg_seq, seat.conv_id, priorSnapshotSeq)
+        .filter((m) => m.sender_kind === 'seat' && String(m.content || '').trim());
+      if (deltaMessages.length === 0) {
+        deltaMessages = this.store.getLatestPeerMessages(meetingId, seat.conv_id);
+      }
+
+      const promptText = buildMeetingPrompt({
+        meetingTitle: meeting.title,
+        mode: 'directed',
+        turnId,
+        seatAlias: seat.alias,
+        agenda: exchangeAgenda,
+        deltaMessages,
+        blindMode: false,
+        readOnly,
+        isGoldfish: seat.is_temp_goldfish,
+        rolePrompt: seat.role_prompt || '',
+        lang: normLang,
+      });
+
+      const d = this.store.createDispatch({
+        meeting_id: meetingId,
+        round_id: roundId,
+        turn_id: turnId,
+        seat_id: seat.id,
+        conv_id: seat.conv_id,
+        seat_label: seat.alias,
+        prompt: promptText,
+        hop: 1,
+        status: 'queued_waiting',
+        reason: isEn ? 'Preparing peer exchange' : '準備進行互相回應',
+      });
+      this.dispatchDeliveredSeq.set(d.id, priorSnapshotSeq);
       createdDispatches.push(d);
     }
 

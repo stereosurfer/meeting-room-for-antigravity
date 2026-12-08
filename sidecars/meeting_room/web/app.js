@@ -719,16 +719,27 @@ function renderDispatchStrip() {
   const active = uiState.dispatches.filter((d) =>
     ['queued_busy', 'queued_waiting', 'sending', 'waiting_reply'].includes(d.status),
   );
+  const latestRoundId = uiState.dispatches.length > 0 ? uiState.dispatches[uiState.dispatches.length - 1].round_id : '';
+  const policyStopped =
+    uiState.activeMeeting?.status !== 'stopped' && latestRoundId
+      ? uiState.dispatches.filter(
+          (d) =>
+            d.round_id === latestRoundId &&
+            ((d.status === 'stopped' && !String(d.reason || '').includes('停止本輪')) || d.status === 'error'),
+        )
+      : [];
+  const visible = active.length > 0 ? active : policyStopped;
+
   const dispatchKey = JSON.stringify({
     lang: uiState.lang,
-    items: active.map((d) => [d.id, d.status, d.reason, d.conv_id]),
+    items: visible.map((d) => [d.id, d.status, d.reason, d.conv_id]),
   });
   if (dispatchKey === uiState.lastDispatchRenderKey) {
     return;
   }
   uiState.lastDispatchRenderKey = dispatchKey;
 
-  if (active.length === 0) {
+  if (visible.length === 0) {
     el.classList.add('hidden');
     el.innerHTML = '';
     return;
@@ -737,40 +748,44 @@ function renderDispatchStrip() {
   el.classList.remove('hidden');
   el.innerHTML = '';
 
-  for (const d of active) {
+  for (const d of visible) {
     const row = document.createElement('div');
     row.className = 'dispatch-row';
 
     const label = document.createElement('span');
-    const detail = uiState.lang === 'en' ? dispatchLabel(d.status) : d.reason || dispatchLabel(d.status);
+    const detail =
+      uiState.lang === 'en' && !['stopped', 'error'].includes(d.status)
+        ? dispatchLabel(d.status)
+        : d.reason || dispatchLabel(d.status);
     label.textContent = tr('dispatchLine', { label: d.seat_label, reason: detail });
     row.appendChild(label);
 
     const actions = document.createElement('div');
     actions.className = 'dispatch-actions';
 
-    if (d.status === 'queued_busy' || d.status === 'queued_waiting') {
+    if (d.status === 'queued_busy' || d.status === 'queued_waiting' || d.status === 'stopped') {
       const forceBtn = document.createElement('button');
       forceBtn.className = 'mr-btn mr-btn-sm mr-btn-primary';
       forceBtn.type = 'button';
-      forceBtn.textContent = tr('forceSendBtn');
+      forceBtn.textContent = d.status === 'stopped' ? tr('wakeNowBtn') : tr('forceSendBtn');
       forceBtn.addEventListener('click', async () => {
         forceBtn.disabled = true;
         await apiPost('/api/dispatches/force-send', { dispatchId: d.id });
         await fetchState({ force: true });
       });
-
-      const cancelBtn = document.createElement('button');
-      cancelBtn.className = 'mr-btn mr-btn-sm';
-      cancelBtn.type = 'button';
-      cancelBtn.textContent = tr('cancelBtn');
-      cancelBtn.addEventListener('click', async () => {
-        await apiPost('/api/dispatches/cancel', { dispatchId: d.id });
-        await fetchState({ force: true });
-      });
-
       actions.appendChild(forceBtn);
-      actions.appendChild(cancelBtn);
+
+      if (d.status !== 'stopped') {
+        const cancelBtn = document.createElement('button');
+        cancelBtn.className = 'mr-btn mr-btn-sm';
+        cancelBtn.type = 'button';
+        cancelBtn.textContent = tr('cancelBtn');
+        cancelBtn.addEventListener('click', async () => {
+          await apiPost('/api/dispatches/cancel', { dispatchId: d.id });
+          await fetchState({ force: true });
+        });
+        actions.appendChild(cancelBtn);
+      }
     }
 
     const jumpBtn = document.createElement('button');
@@ -794,6 +809,12 @@ function renderStageBar() {
   }
   for (const btn of document.querySelectorAll('[data-view]')) {
     btn.classList.toggle('is-active', btn.dataset.view === viewMode);
+  }
+
+  const exchangeBtn = document.getElementById('exchange-replies-btn');
+  if (exchangeBtn) {
+    const hasSeatReply = uiState.messages.some((m) => m.sender_kind === 'seat' && String(m.content || '').trim());
+    exchangeBtn.disabled = uiState.seats.length < 2 || !hasSeatReply || hasActiveDispatches();
   }
 
   const hint = document.getElementById('composer-hint');
@@ -1212,6 +1233,98 @@ async function handleStartRound() {
   }
 }
 
+async function handleExchangeReplies() {
+  const btn = document.getElementById('exchange-replies-btn');
+  const agendaInput = document.getElementById('agenda-input');
+  const prompt = (agendaInput?.value || '').trim();
+  const readOnly = document.getElementById('readonly-guard-check').checked;
+  if (btn) btn.disabled = true;
+  try {
+    const res = await apiPost('/api/rounds/exchange', {
+      meetingId: uiState.meetingId,
+      prompt,
+      targetSeatIds: uiState.selectedSeatIds.size > 0 ? [...uiState.selectedSeatIds] : [],
+      readOnly,
+      lang: uiState.lang,
+    });
+    if (!res.ok) {
+      showToast(res.error || tr('toastExchangeFailed'));
+      return;
+    }
+    if (prompt && agendaInput) agendaInput.value = '';
+    uiState.stopNotice = null;
+    await fetchState({ includeConversations: true, force: true });
+    showToast(tr('toastExchangeSent'));
+  } finally {
+    renderStageBar();
+  }
+}
+
+function openEndMeetingDialog() {
+  const summaryEl = document.getElementById('end-mtg-summary');
+  const gfWrap = document.getElementById('end-mtg-goldfish-wrap');
+  const gfChk = document.getElementById('end-mtg-cleanup-gf-check');
+  const gfLbl = document.getElementById('end-mtg-goldfish-label');
+
+  if (summaryEl) {
+    summaryEl.textContent = tr('endMeetingSummary', {
+      title: uiState.activeMeeting?.title || tr('docTitle'),
+      seats: uiState.seats.length,
+      messages: uiState.messages.length,
+    });
+  }
+  if (gfWrap && gfChk && gfLbl) {
+    if (uiState.goldfish.length > 0) {
+      gfWrap.classList.remove('hidden');
+      gfChk.checked = true;
+      gfLbl.textContent = tr('endMeetingCleanupGoldfish', { count: uiState.goldfish.length });
+    } else {
+      gfWrap.classList.add('hidden');
+      gfChk.checked = false;
+    }
+  }
+  document.getElementById('end-meeting-dialog').showModal();
+}
+
+async function handleCloseMeeting(action = 'archive') {
+  const archiveBtn = document.getElementById('end-mtg-archive-btn');
+  const deleteBtn = document.getElementById('end-mtg-delete-btn');
+  const cleanupGoldfish =
+    uiState.goldfish.length > 0 && Boolean(document.getElementById('end-mtg-cleanup-gf-check')?.checked);
+  if (archiveBtn) archiveBtn.disabled = true;
+  if (deleteBtn) deleteBtn.disabled = true;
+  try {
+    const res = await apiPost('/api/meetings/close', {
+      meetingId: uiState.meetingId,
+      action,
+      cleanupGoldfish,
+      goldfishConvIds: uiState.goldfish.map((g) => g.conv_id),
+      lang: uiState.lang,
+    });
+    if (!res.ok) {
+      showToast(res.error || tr('toastMeetingCloseFailed'));
+      return;
+    }
+    document.getElementById('end-meeting-dialog').close();
+    uiState.meetingId = res.nextMeetingId || '';
+    uiState.etag = '';
+    uiState.stopNotice = null;
+    uiState.minutesDraft = null;
+    uiState.minutesDirty = false;
+    uiState.defaultMinutesDir = '';
+    uiState.writebackInstruction = '';
+    uiState.selectedSeatIds.clear();
+    uiState.lastSeatRenderKey = '';
+    uiState.lastDispatchRenderKey = '';
+    uiState.lastMeetingsSelectKey = '';
+    showToast(action === 'delete' ? tr('toastMeetingDeleted') : tr('toastMeetingArchived'));
+    await fetchState({ includeConversations: true, force: true });
+  } finally {
+    if (archiveBtn) archiveBtn.disabled = false;
+    if (deleteBtn) deleteBtn.disabled = false;
+  }
+}
+
 async function handleStopAll() {
   const res = await apiPost('/api/meetings/stop', { meetingId: uiState.meetingId });
   if (res.ok) {
@@ -1550,7 +1663,11 @@ function bindEvents() {
   });
 
   document.getElementById('new-meeting-btn').addEventListener('click', async () => {
-    const num = uiState.meetings.length + 1;
+    const usedTitles = new Set(uiState.meetings.map((mt) => mt.title));
+    let num = uiState.meetings.length + 1;
+    while (usedTitles.has(`${tr('newMeetingTitlePrefix')}${num}`)) {
+      num += 1;
+    }
     const res = await apiPost('/api/meetings/create', {
       title: `${tr('newMeetingTitlePrefix')}${num}`,
       lang: uiState.lang,
@@ -1565,6 +1682,9 @@ function bindEvents() {
       await fetchState({ includeConversations: true, force: true });
     }
   });
+
+  document.getElementById('end-meeting-btn').addEventListener('click', openEndMeetingDialog);
+  document.getElementById('exchange-replies-btn').addEventListener('click', handleExchangeReplies);
 
   document.getElementById('meeting-select').addEventListener('change', async (ev) => {
     const nextId = ev.target.value;
@@ -1605,7 +1725,7 @@ function bindEvents() {
   document.getElementById('open-cleanup-btn').addEventListener('click', openCleanupDialog);
 
   // Dialog backdrop & button wiring
-  for (const id of ['goldfish-dialog', 'writeback-dialog', 'cleanup-dialog']) {
+  for (const id of ['goldfish-dialog', 'writeback-dialog', 'cleanup-dialog', 'end-meeting-dialog']) {
     const dlg = document.getElementById(id);
     dlg.addEventListener('click', (ev) => {
       if (ev.target === dlg) dlg.close();
@@ -1627,6 +1747,11 @@ function bindEvents() {
   document.getElementById('cleanup-close-btn').addEventListener('click', () => document.getElementById('cleanup-dialog').close());
   document.getElementById('cleanup-cancel-btn').addEventListener('click', () => document.getElementById('cleanup-dialog').close());
   document.getElementById('cleanup-confirm-btn').addEventListener('click', handleConfirmCleanup);
+
+  document.getElementById('end-mtg-close-btn').addEventListener('click', () => document.getElementById('end-meeting-dialog').close());
+  document.getElementById('end-mtg-cancel-btn').addEventListener('click', () => document.getElementById('end-meeting-dialog').close());
+  document.getElementById('end-mtg-archive-btn').addEventListener('click', () => handleCloseMeeting('archive'));
+  document.getElementById('end-mtg-delete-btn').addEventListener('click', () => handleCloseMeeting('delete'));
 
   document.getElementById('stop-round-btn').addEventListener('click', handleStopAll);
 

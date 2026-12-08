@@ -479,6 +479,13 @@ button { cursor: pointer; }
   border-bottom: 1px solid var(--mr-border);
 }
 
+.mr-stage-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .mr-stage-body {
   flex: 1 1 auto;
   overflow-y: auto;

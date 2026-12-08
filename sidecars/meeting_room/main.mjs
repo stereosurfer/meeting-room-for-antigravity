@@ -242,6 +242,54 @@ app.api(
 );
 
 app.api(
+  '/api/meetings/close',
+  async (data) => {
+    const meetingId = data?.meetingId;
+    if (!meetingId || !store.getMeeting(meetingId)) {
+      return { ok: false, error: '找不到指定的會議室場次' };
+    }
+    const action = data?.action === 'delete' ? 'delete' : 'archive';
+    const normLang = normalizeLang(data?.lang);
+
+    bus.stopMeeting(meetingId);
+
+    let cleanupResult = null;
+    if (data?.cleanupGoldfish === true) {
+      const activeGf = store.listActiveGoldfish(meetingId);
+      const requested = Array.isArray(data?.goldfishConvIds) && data.goldfishConvIds.length > 0
+        ? new Set(data.goldfishConvIds)
+        : null;
+      const convIds = activeGf
+        .map((g) => g.conv_id)
+        .filter((cid) => !requested || requested.has(cid));
+      if (convIds.length > 0) {
+        cleanupResult = await goldfishManager.cleanupGoldfish({
+          meetingId,
+          convIds,
+          confirmed: true,
+        });
+      }
+    }
+
+    if (action === 'delete') {
+      store.deleteMeeting(meetingId);
+    } else {
+      store.closeMeeting(meetingId);
+    }
+
+    const nextMeeting = store.ensureDefaultMeeting(normLang);
+    return {
+      ok: true,
+      action,
+      cleanupResult,
+      nextMeetingId: nextMeeting.id,
+      meetings: store.listMeetings(),
+    };
+  },
+  'POST',
+);
+
+app.api(
   '/api/goldfish/spawn',
   async (data) => {
     const meetingId = data?.meetingId || store.ensureDefaultMeeting().id;
@@ -284,6 +332,21 @@ app.api(
     return await bus.startCrossReview({
       meetingId,
       focusPrompt: data?.focusPrompt,
+      targetSeatIds: data?.targetSeatIds,
+      readOnly: data?.readOnly !== false,
+      lang: data?.lang,
+    });
+  },
+  'POST',
+);
+
+app.api(
+  '/api/rounds/exchange',
+  async (data) => {
+    const meetingId = data?.meetingId || store.ensureDefaultMeeting().id;
+    return await bus.exchangeReplies({
+      meetingId,
+      prompt: data?.prompt,
       targetSeatIds: data?.targetSeatIds,
       readOnly: data?.readOnly !== false,
       lang: data?.lang,

@@ -912,3 +912,149 @@ test('Bilingual (EN) mode: English meeting/writeback prompts, Goldfish aliases, 
   assert.equal(t('en', 'sendRoundBtn'), 'Send');
   assert.equal(t('zh-Hant', 'sendRoundBtn'), '送出議題');
 });
+
+test('Parallel Round 1 cursor fix & exchangeReplies mutual visibility', async () => {
+  const store = new MeetingStore(':memory:');
+  const agy = createMockAgyClient();
+
+  // Simulate Seat A replying first (seq 2), Seat B replying second (seq 3) in parallel Round 1
+  agy.autoReplyMap = {
+    'conv-p1': (turnId) => {
+      // Slow enough for test determinism or fast; let's delay Seat B via findTurnReply or just natural order
+      return '甲的第一輪進展';
+    },
+    'conv-p2': () => '乙的第一輪線索',
+  };
+  const origFind = agy.findTurnReply.bind(agy);
+  let p2Delay = true;
+  agy.findTurnReply = (convId, turnId, base, runState) => {
+    if (convId === 'conv-p2' && p2Delay) {
+      p2Delay = false;
+      return { found: false }; // Forces Seat B to complete 1 poll cycle AFTER Seat A
+    }
+    return origFind(convId, turnId, base, runState);
+  };
+
+  const bus = new MeetingBus({
+    store,
+    agyClient: agy,
+    guardrails: { ...FAST_GUARDRAILS, AUTO_COOLDOWN_MS: 0 },
+  });
+
+  try {
+    const m = store.ensureDefaultMeeting();
+    const s1 = store.addSeat(m.id, { convId: 'conv-p1', alias: '席位甲' }).seat;
+    const s2 = store.addSeat(m.id, { convId: 'conv-p2', alias: '席位乙' }).seat;
+
+    await bus.startRound({ meetingId: m.id, mode: 'directed', prompt: '@all 交換第一輪進展' });
+    await waitFor(() => store.listActiveDispatches(m.id).length === 0);
+
+    // Neither seat's cursor may skip the parallel peer's reply appended after dispatch!
+    assert.equal(store.getSeat(s1.id).last_seen_msg_seq, 0);
+    assert.equal(store.getSeat(s2.id).last_seen_msg_seq, 0);
+
+    // Round 2 (user sends again OR clicks Exchange Replies): BOTH seats must see each other's Round 1 reply
+    agy.autoReplyMap = {
+      'conv-p1': () => '甲針對乙回覆的第二輪回應',
+      'conv-p2': () => '乙針對甲回覆的第二輪回應',
+    };
+    const exRes = await bus.exchangeReplies({ meetingId: m.id });
+    assert.equal(exRes.ok, true);
+    await waitFor(() => store.listActiveDispatches(m.id).length === 0);
+
+    const p1ExCall = agy.sentCalls.filter((c) => c.convId === 'conv-p1').at(-1);
+    const p2ExCall = agy.sentCalls.filter((c) => c.convId === 'conv-p2').at(-1);
+    assert.ok(p1ExCall.content.includes('與會者「席位乙」'));
+    assert.ok(p1ExCall.content.includes('乙的第一輪線索'));
+    assert.ok(p2ExCall.content.includes('與會者「席位甲」'));
+    assert.ok(p2ExCall.content.includes('甲的第一輪進展'));
+
+    // Calling exchangeReplies again even when cursors caught up falls back to latest peer replies
+    const exRes2 = await bus.exchangeReplies({ meetingId: m.id, lang: 'en' });
+    assert.equal(exRes2.ok, true);
+    await waitFor(() => store.listActiveDispatches(m.id).length === 0);
+    const p2Ex2Call = agy.sentCalls.filter((c) => c.convId === 'conv-p2').at(-1);
+    assert.ok(p2Ex2Call.content.includes('甲針對乙回覆的第二輪回應'));
+  } finally {
+    bus.dispose();
+    store.close();
+  }
+});
+
+test('AgyClient.findTurnReply stops at SYSTEM_MESSAGE boundary and avoids background hijack', () => {
+  const tmpRoot = mkdtempSync(join(tmpdir(), 'mr-sysmsg-'));
+  try {
+    const convId = 'conv-sysmsg-test';
+    const logsDir = join(tmpRoot, 'brain', convId, '.system_generated', 'logs');
+    mkdirSync(logsDir, { recursive: true });
+
+    const lines = [
+      JSON.stringify({ type: 'USER_INPUT', status: 'DONE', content: '[MR-TURN:turn-abc] peer context' }),
+      JSON.stringify({ type: 'PLANNER_RESPONSE', status: 'DONE', model: 'gemini-pro', content: '這才是針對另一席的真正回覆' }),
+      JSON.stringify({ type: 'SYSTEM_MESSAGE', status: 'DONE', content: 'background task notification' }),
+      JSON.stringify({ type: 'GENERIC', status: 'DONE', content: 'tool status check' }),
+      JSON.stringify({ type: 'PLANNER_RESPONSE', status: 'DONE', model: 'gemini-pro', content: '背景實驗 script 運作正常，繼續等待通知。' }),
+    ];
+    writeFileSync(join(logsDir, 'transcript_full.jsonl'), lines.join('\n') + '\n', 'utf8');
+
+    const client = new AgyClient({ appDataDir: tmpRoot });
+    // Even if runState is STILL RUNNING because of the background follow-up, SYSTEM_MESSAGE closed our turn cleanly
+    const hitRunning = client.findTurnReply(convId, 'turn-abc', 0, 'RUN_STATE_RUNNING');
+    assert.equal(hitRunning.found, true);
+    assert.equal(hitRunning.content, '這才是針對另一席的真正回覆');
+
+    const hitIdle = client.findTurnReply(convId, 'turn-abc', 0, 'RUN_STATE_IDLE');
+    assert.equal(hitIdle.found, true);
+    assert.equal(hitIdle.content, '這才是針對另一席的真正回覆');
+  } finally {
+    rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('Meeting lifecycle (closeMeeting archive / deleteMeeting) and manual forceSend override on stopped dispatch', async () => {
+  const store = new MeetingStore(':memory:');
+  const agy = createMockAgyClient();
+  agy.defaultAutoReply = () => '手動覆寫喚醒完成';
+  const bus = new MeetingBus({ store, agyClient: agy, guardrails: FAST_GUARDRAILS });
+
+  try {
+    const m1 = store.createMeeting('場次 A');
+    const m2 = store.createMeeting('場次 B');
+    const s1 = store.addSeat(m1.id, { convId: 'conv-life-1', alias: '一號' }).seat;
+
+    // Simulate a policy-stopped dispatch and verify forceSendDispatch wakes it cleanly
+    const d = store.createDispatch({
+      meeting_id: m1.id,
+      round_id: 'r-stop',
+      turn_id: 't-stop1',
+      seat_id: s1.id,
+      conv_id: s1.conv_id,
+      seat_label: s1.alias,
+      prompt: '[MR-TURN:t-stop1] hi',
+      hop: 2,
+      status: 'stopped',
+      reason: '席位仍在自動喚醒冷卻期內',
+    });
+    const wakeRes = await bus.forceSendDispatch(d.id);
+    assert.equal(wakeRes.ok, true);
+    await waitFor(() => store.listActiveDispatches(m1.id).length === 0);
+    assert.equal(store.getDispatch(d.id).status, 'done');
+
+    // Archive m1 -> hidden from active listMeetings(), still inspectable with includeClosed
+    const closed = store.closeMeeting(m1.id);
+    assert.equal(closed.status, 'closed');
+    assert.ok(closed.closed_at > 0);
+    assert.equal(store.listMeetings().some((m) => m.id === m1.id), false);
+    assert.equal(store.listMeetings({ includeClosed: true }).some((m) => m.id === m1.id), true);
+
+    // Delete m2 -> gone completely, ensureDefaultMeeting recreates a replacement active meeting
+    assert.equal(store.deleteMeeting(m2.id), true);
+    assert.equal(store.listMeetings().length, 0);
+    const replacement = store.ensureDefaultMeeting('en');
+    assert.equal(replacement.title, 'Meeting Room');
+    assert.equal(store.listMeetings().length, 1);
+  } finally {
+    bus.dispose();
+    store.close();
+  }
+});

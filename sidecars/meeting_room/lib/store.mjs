@@ -139,23 +139,29 @@ export class MeetingStore {
     if (!seatCols.has('role_prompt')) {
       this.db.exec("ALTER TABLE seats ADD COLUMN role_prompt TEXT NOT NULL DEFAULT ''");
     }
+
+    const meetingCols = new Set(this.db.prepare('PRAGMA table_info(meetings)').all().map((c) => c.name));
+    if (!meetingCols.has('closed_at')) {
+      this.db.exec('ALTER TABLE meetings ADD COLUMN closed_at INTEGER');
+    }
   }
 
   close() {
     this.db.close();
   }
 
-  listMeetings() {
-    return this.db
-      .prepare('SELECT id, title, mode, view_mode, status, created_at, updated_at FROM meetings ORDER BY updated_at DESC')
-      .all();
+  listMeetings({ includeClosed = false } = {}) {
+    const sql = includeClosed
+      ? 'SELECT id, title, mode, view_mode, status, closed_at, created_at, updated_at FROM meetings ORDER BY updated_at DESC'
+      : "SELECT id, title, mode, view_mode, status, closed_at, created_at, updated_at FROM meetings WHERE status != 'closed' ORDER BY updated_at DESC";
+    return this.db.prepare(sql).all();
   }
 
   getMeeting(meetingId) {
     if (!meetingId) return null;
     return (
       this.db
-        .prepare('SELECT id, title, mode, view_mode, status, created_at, updated_at FROM meetings WHERE id = ?')
+        .prepare('SELECT id, title, mode, view_mode, status, closed_at, created_at, updated_at FROM meetings WHERE id = ?')
         .get(meetingId) || null
     );
   }
@@ -173,10 +179,10 @@ export class MeetingStore {
     return this.getMeeting(id);
   }
 
-  ensureDefaultMeeting() {
+  ensureDefaultMeeting(lang = 'zh-Hant') {
     const rows = this.listMeetings();
     if (rows.length > 0) return rows[0];
-    return this.createMeeting('預設會議室');
+    return this.createMeeting(/^en/i.test(String(lang || '').trim()) ? 'Meeting Room' : '預設會議室');
   }
 
   updateMeeting(meetingId, patch = {}) {
@@ -184,7 +190,7 @@ export class MeetingStore {
     if (!existing) return null;
     const validModes = new Set(['directed', 'blind', 'round_robin', 'cross_review']);
     const validViews = new Set(['timeline', 'compare', 'minutes']);
-    const validStatuses = new Set(['idle', 'running', 'stopped']);
+    const validStatuses = new Set(['idle', 'running', 'stopped', 'closed']);
 
     const title = typeof patch.title === 'string' && patch.title.trim() ? patch.title.trim() : existing.title;
     const mode = validModes.has(patch.mode) ? patch.mode : existing.mode;
@@ -196,6 +202,23 @@ export class MeetingStore {
       .prepare('UPDATE meetings SET title = ?, mode = ?, view_mode = ?, status = ?, updated_at = ? WHERE id = ?')
       .run(title, mode, viewMode, status, now, meetingId);
     return this.getMeeting(meetingId);
+  }
+
+  closeMeeting(meetingId) {
+    const existing = this.getMeeting(meetingId);
+    if (!existing) return null;
+    const now = Date.now();
+    this.db
+      .prepare("UPDATE meetings SET status = 'closed', closed_at = ?, updated_at = ? WHERE id = ?")
+      .run(now, now, meetingId);
+    return this.getMeeting(meetingId);
+  }
+
+  deleteMeeting(meetingId) {
+    const existing = this.getMeeting(meetingId);
+    if (!existing) return false;
+    this.db.prepare('DELETE FROM meetings WHERE id = ?').run(meetingId);
+    return true;
   }
 
   _touchMeeting(meetingId) {
@@ -401,7 +424,16 @@ export class MeetingStore {
     return rows.reverse();
   }
 
-  getDeltaMessages(meetingId, afterSeq = 0, excludeConvId = '') {
+  getDeltaMessages(meetingId, afterSeq = 0, excludeConvId = '', maxSeq = null) {
+    if (Number.isInteger(maxSeq) && maxSeq > 0) {
+      return this.db
+        .prepare(
+          `SELECT * FROM messages
+           WHERE meeting_id = ? AND seq > ? AND seq <= ? AND sender_conv_id != ?
+           ORDER BY seq ASC`,
+        )
+        .all(meetingId, Number(afterSeq || 0), maxSeq, excludeConvId || '');
+    }
     return this.db
       .prepare(
         `SELECT * FROM messages
@@ -409,6 +441,23 @@ export class MeetingStore {
          ORDER BY seq ASC`,
       )
       .all(meetingId, Number(afterSeq || 0), excludeConvId || '');
+  }
+
+  getLatestPeerMessages(meetingId, excludeConvId = '') {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM messages
+         WHERE meeting_id = ? AND sender_kind = 'seat' AND sender_conv_id != '' AND sender_conv_id != ?
+         ORDER BY seq ASC`,
+      )
+      .all(meetingId, excludeConvId || '');
+    const byConv = new Map();
+    for (const r of rows) {
+      if (String(r.content || '').trim()) {
+        byConv.set(r.sender_conv_id, r);
+      }
+    }
+    return [...byConv.values()].sort((a, b) => a.seq - b.seq);
   }
 
   getLatestMessageSeq(meetingId) {
