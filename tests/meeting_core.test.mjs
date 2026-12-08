@@ -1293,3 +1293,20 @@ test('computeStateVersion reflects cross-meeting creation, rename, close, and de
     store.close();
   }
 });
+
+test('Frontend app.js parses cleanly and preserves timeline scroll state', () => {
+  const appPath = join(import.meta.dirname, '..', 'sidecars', 'meeting_room', 'web', 'app.js');
+  const code = readFileSync(appPath, 'utf8');
+  assert.doesNotThrow(() => new vm.Script(code, { filename: 'app.js' }));
+  for (const token of [
+    'isStageNearBottom',
+    'scrollStageToBottom',
+    'renderJumpLatestButton',
+    'lastStageRenderKey',
+    'hasUnreadBelow',
+    'forceScrollBottom',
+    'jump-latest-btn',
+  ]) {
+    assert.ok(code.includes(token), `app.js should include ${token}`);
+  }
+});

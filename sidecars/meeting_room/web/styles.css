@@ -502,6 +502,14 @@ button { cursor: pointer; }
   gap: 10px;
 }
 
+.mr-jump-latest-btn {
+  position: sticky;
+  bottom: 6px;
+  align-self: flex-end;
+  z-index: 5;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+}
+
 .msg-card {
   border: 1px solid var(--mr-border);
   border-radius: 8px;

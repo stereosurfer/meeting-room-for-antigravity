@@ -44,6 +44,12 @@ const uiState = {
   lastDispatchRenderKey: '',
   lastMeetingsSelectKey: '',
   lastProjectFilterKey: '',
+  lastStageRenderKey: '',
+  lastStageMeetingId: '',
+  lastStageViewMode: '',
+  lastStageMsgSeq: 0,
+  hasUnreadBelow: false,
+  forceScrollBottom: false,
   pollTimer: null,
 };
 
@@ -842,11 +848,53 @@ function renderStageBar() {
   }
 }
 
+function isStageNearBottom(el, threshold = 80) {
+  return el.scrollHeight - el.clientHeight - el.scrollTop <= threshold;
+}
+
+function scrollStageToBottom(el, smooth = false) {
+  if (smooth && typeof el.scrollTo === 'function') {
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+  } else {
+    el.scrollTop = el.scrollHeight;
+  }
+}
+
+function renderJumpLatestButton(container) {
+  const existing = container.querySelector('#jump-latest-btn');
+  if (
+    !uiState.hasUnreadBelow ||
+    uiState.activeMeeting?.view_mode === 'compare' ||
+    uiState.activeMeeting?.view_mode === 'minutes'
+  ) {
+    if (existing) existing.remove();
+    return;
+  }
+  if (existing) {
+    existing.textContent = tr('jumpLatestBtn');
+    return;
+  }
+  const btn = document.createElement('button');
+  btn.id = 'jump-latest-btn';
+  btn.type = 'button';
+  btn.className = 'mr-btn mr-btn-sm mr-btn-primary mr-jump-latest-btn';
+  btn.textContent = tr('jumpLatestBtn');
+  btn.addEventListener('click', () => {
+    uiState.hasUnreadBelow = false;
+    scrollStageToBottom(container, true);
+    btn.remove();
+  });
+  container.appendChild(btn);
+}
+
 function renderStageBody() {
   const body = document.getElementById('stage-body');
   const viewMode = uiState.activeMeeting?.view_mode || 'timeline';
 
   if (viewMode === 'minutes') {
+    uiState.lastStageRenderKey = '';
+    uiState.lastStageViewMode = 'minutes';
+    uiState.hasUnreadBelow = false;
     if (body.querySelector('.mr-minutes-wrap') && !uiState.forceMinutesRender) {
       return;
     }
@@ -855,6 +903,37 @@ function renderStageBody() {
     return;
   }
 
+  const latestSeq = uiState.messages.length > 0 ? Number(uiState.messages[uiState.messages.length - 1].seq || 0) : 0;
+  const stageKey = JSON.stringify({
+    lang: uiState.lang,
+    meetingId: uiState.meetingId,
+    viewMode,
+    msgCount: uiState.messages.length,
+    latestSeq,
+    seats: viewMode === 'compare' ? uiState.seats.map((s) => [s.id, s.position, s.alias, s.conv_id]) : [],
+  });
+
+  if (stageKey === uiState.lastStageRenderKey) {
+    if (viewMode === 'timeline' && uiState.forceScrollBottom) {
+      uiState.forceScrollBottom = false;
+      uiState.hasUnreadBelow = false;
+      scrollStageToBottom(body, true);
+      renderJumpLatestButton(body);
+    }
+    return;
+  }
+
+  const prevScrollTop = body.scrollTop;
+  const wasNearBottom = isStageNearBottom(body, 80);
+  const isNewRoomOrFirstLoad = uiState.meetingId !== uiState.lastStageMeetingId;
+  const isNewView = viewMode !== uiState.lastStageViewMode;
+  const hasNewMessages = !isNewRoomOrFirstLoad && latestSeq > uiState.lastStageMsgSeq;
+
+  uiState.lastStageRenderKey = stageKey;
+  uiState.lastStageMeetingId = uiState.meetingId;
+  uiState.lastStageViewMode = viewMode;
+  uiState.lastStageMsgSeq = latestSeq;
+
   body.innerHTML = '';
 
   if (uiState.messages.length === 0) {
@@ -862,14 +941,37 @@ function renderStageBody() {
     empty.className = 'mr-note';
     empty.textContent = tr('stageEmpty');
     body.appendChild(empty);
+    uiState.forceScrollBottom = false;
+    uiState.hasUnreadBelow = false;
     return;
   }
 
   if (viewMode === 'compare') {
     renderCompareView(body);
-  } else {
-    renderTimelineView(body);
+    uiState.forceScrollBottom = false;
+    uiState.hasUnreadBelow = false;
+    body.scrollTop = isNewRoomOrFirstLoad || isNewView ? 0 : prevScrollTop;
+    return;
   }
+
+  renderTimelineView(body);
+
+  if (isNewRoomOrFirstLoad || isNewView) {
+    uiState.forceScrollBottom = false;
+    uiState.hasUnreadBelow = false;
+    scrollStageToBottom(body, false);
+  } else if (uiState.forceScrollBottom || (hasNewMessages && wasNearBottom)) {
+    uiState.forceScrollBottom = false;
+    uiState.hasUnreadBelow = false;
+    body.scrollTop = prevScrollTop;
+    scrollStageToBottom(body, true);
+  } else {
+    body.scrollTop = prevScrollTop;
+    if (hasNewMessages && !wasNearBottom) {
+      uiState.hasUnreadBelow = true;
+    }
+  }
+  renderJumpLatestButton(body);
 }
 
 function renderMinutesView(container) {
@@ -1238,6 +1340,7 @@ async function handleStartRound() {
     }
     input.value = '';
     uiState.stopNotice = null;
+    uiState.forceScrollBottom = true;
     await fetchState({ includeConversations: true, force: true });
   } finally {
     sendBtn.disabled = false;
@@ -1265,6 +1368,7 @@ async function handleExchangeReplies() {
     }
     if (prompt && agendaInput) agendaInput.value = '';
     uiState.stopNotice = null;
+    uiState.forceScrollBottom = true;
     await fetchState({ includeConversations: true, force: true });
     showToast(tr('toastExchangeSent'));
   } finally {
@@ -1329,6 +1433,8 @@ async function handleCloseMeeting(action = 'archive') {
     uiState.lastSeatRenderKey = '';
     uiState.lastDispatchRenderKey = '';
     uiState.lastMeetingsSelectKey = '';
+    uiState.lastStageRenderKey = '';
+    uiState.hasUnreadBelow = false;
     showToast(action === 'delete' ? tr('toastMeetingDeleted') : tr('toastMeetingArchived'));
     await fetchState({ includeConversations: true, force: true });
   } finally {
@@ -1441,6 +1547,7 @@ async function handleCrossReview() {
     }
     if (focusPrompt) document.getElementById('agenda-input').value = '';
     uiState.stopNotice = null;
+    uiState.forceScrollBottom = true;
     await fetchState({ includeConversations: true, force: true });
     showToast(tr('toastCrossReviewSent'));
   } finally {
@@ -1659,6 +1766,8 @@ function bindEvents() {
     uiState.lastDispatchRenderKey = '';
     uiState.lastMeetingsSelectKey = '';
     uiState.lastProjectFilterKey = '';
+    uiState.lastStageRenderKey = '';
+    uiState.hasUnreadBelow = false;
     uiState.forceMinutesRender = true;
     applyStaticI18n();
     renderAll();
@@ -1691,6 +1800,8 @@ function bindEvents() {
       uiState.minutesDirty = false;
       uiState.defaultMinutesDir = '';
       uiState.writebackInstruction = '';
+      uiState.lastStageRenderKey = '';
+      uiState.hasUnreadBelow = false;
       await fetchState({ includeConversations: true, force: true });
     }
   });
@@ -1709,6 +1820,8 @@ function bindEvents() {
     uiState.writebackInstruction = '';
     uiState.lastSeatRenderKey = '';
     uiState.lastDispatchRenderKey = '';
+    uiState.lastStageRenderKey = '';
+    uiState.hasUnreadBelow = false;
     await fetchState({ includeConversations: true, force: true });
   });
 
@@ -1845,6 +1958,20 @@ function bindEvents() {
       handleStartRound();
     }
   });
+
+  const stageBody = document.getElementById('stage-body');
+  if (stageBody) {
+    stageBody.addEventListener(
+      'scroll',
+      () => {
+        if (uiState.hasUnreadBelow && isStageNearBottom(stageBody, 80)) {
+          uiState.hasUnreadBelow = false;
+          stageBody.querySelector('#jump-latest-btn')?.remove();
+        }
+      },
+      { passive: true },
+    );
+  }
 }
 
 /* ── Boot ────────────────────────────────────────────────────────── */

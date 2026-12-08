@@ -178,6 +178,7 @@
       toastMeetingArchived: '已結束並封存會議室',
       toastMeetingDeleted: '已刪除會議室場次紀錄（原對話完整保留）',
       toastMeetingCloseFailed: '結束會議室失敗',
+      jumpLatestBtn: '↓ 有新回覆，捲至最新',
     },
 
     en: {
@@ -352,6 +353,7 @@
       toastMeetingArchived: 'Meeting room archived',
       toastMeetingDeleted: 'Meeting room deleted (source chats kept intact)',
       toastMeetingCloseFailed: 'Failed to close meeting room',
+      jumpLatestBtn: '↓ New replies',
     },
   };
 
