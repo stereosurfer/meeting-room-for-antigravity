@@ -198,7 +198,8 @@ test('Guardrails: mention parsing, blind isolation, read-only framing, and hop l
   });
   assert.ok(openPrompt.includes('與會者「Frontend」：\n建議用 SQLite WAL'));
 
-  assert.equal(evaluateAutoDispatchPolicy({ hop: 3, seat: seats[0], isManualUserTrigger: false }).allowed, false);
+  assert.equal(evaluateAutoDispatchPolicy({ hop: 5, seat: seats[0], isManualUserTrigger: false }).allowed, true);
+  assert.equal(evaluateAutoDispatchPolicy({ hop: 6, seat: seats[0], isManualUserTrigger: false }).allowed, false);
   assert.equal(evaluateAutoDispatchPolicy({ hop: 1, seat: seats[1], isManualUserTrigger: false }).allowed, false);
   assert.equal(evaluateAutoDispatchPolicy({ hop: 1, seat: seats[1], isManualUserTrigger: true }).allowed, true);
 });
@@ -1055,6 +1056,240 @@ test('Meeting lifecycle (closeMeeting archive / deleteMeeting) and manual forceS
     assert.equal(store.listMeetings().length, 1);
   } finally {
     bus.dispose();
+    store.close();
+  }
+});
+
+test('5-turn cap: default MAX_AUTO_HOPS=5 allows 5-hop cyclic Round-Robin and blocks hop 6', async () => {
+  assert.equal(GUARDRAILS.MAX_AUTO_HOPS, 5);
+  const store = new MeetingStore(':memory:');
+  const agy = createMockAgyClient();
+  let n = 0;
+  agy.autoReplyMap = {
+    'c-a': () => `Alpha第${++n}輪`,
+    'c-b': () => `Beta第${++n}輪`,
+  };
+  const bus = new MeetingBus({
+    store,
+    agyClient: agy,
+    guardrails: { ...FAST_GUARDRAILS, AUTO_COOLDOWN_MS: 0 },
+  });
+
+  try {
+    const m = store.ensureDefaultMeeting();
+    store.addSeat(m.id, { convId: 'c-a', alias: '甲席' });
+    store.addSeat(m.id, { convId: 'c-b', alias: '乙席' });
+
+    const res5 = await bus.startRound({
+      meetingId: m.id,
+      mode: 'round_robin',
+      prompt: '進行 5 回合交替接力',
+      turns: 5,
+    });
+    assert.equal(res5.ok, true);
+    await waitFor(() => store.listActiveDispatches(m.id).length === 0, 5000);
+
+    const d5 = store.listDispatchesForRound(m.id, res5.roundId);
+    assert.equal(d5.length, 5);
+    assert.deepEqual(
+      d5.map((d) => [d.hop, d.seat_label, d.status]),
+      [
+        [1, '甲席', 'done'],
+        [2, '乙席', 'done'],
+        [3, '甲席', 'done'],
+        [4, '乙席', 'done'],
+        [5, '甲席', 'done'],
+      ],
+    );
+    // Hop 3 (Alpha) must see Hop 2 (Beta), and Hop 5 (Alpha) must see Hop 4 (Beta)
+    assert.ok(d5[2].prompt.includes('Beta第2輪'));
+    assert.ok(d5[4].prompt.includes('Beta第4輪'));
+
+    // Passing turns: 6 creates 6 slots, executes 1..5, and stops hop 6 cleanly
+    const res6 = await bus.startRound({
+      meetingId: m.id,
+      mode: 'round_robin',
+      prompt: '測試第 6 回合上限攔截',
+      turns: 6,
+    });
+    assert.equal(res6.ok, true);
+    await waitFor(() => store.listActiveDispatches(m.id).length === 0, 5000);
+    const d6 = store.listDispatchesForRound(m.id, res6.roundId);
+    assert.equal(d6.length, 6);
+    assert.equal(d6[4].status, 'done');
+    assert.equal(d6[5].status, 'stopped');
+    assert.ok(d6[5].reason.includes('最多 5 跳'));
+  } finally {
+    bus.dispose();
+    store.close();
+  }
+});
+
+test('Multi-round exchangeReplies runs 3 full back-and-forth rounds and respects Stop-All', async () => {
+  const store = new MeetingStore(':memory:');
+  const agy = createMockAgyClient();
+  let turnIdx = 0;
+  agy.autoReplyMap = {
+    'c-x': () => `X回覆-${++turnIdx}`,
+    'c-y': () => `Y回覆-${++turnIdx}`,
+  };
+  const bus = new MeetingBus({
+    store,
+    agyClient: agy,
+    guardrails: { ...FAST_GUARDRAILS, AUTO_COOLDOWN_MS: 0 },
+  });
+
+  try {
+    const m = store.ensureDefaultMeeting();
+    store.addSeat(m.id, { convId: 'c-x', alias: 'X席' });
+    store.addSeat(m.id, { convId: 'c-y', alias: 'Y席' });
+
+    await bus.startRound({ meetingId: m.id, mode: 'blind', prompt: '首輪各自表態' });
+    await waitFor(() => store.listActiveDispatches(m.id).length === 0);
+
+    const beforeMsgs = store.listMessages(m.id).length;
+    const ex3 = await bus.exchangeReplies({ meetingId: m.id, rounds: 3 });
+    assert.equal(ex3.ok, true);
+    assert.equal(ex3.totalRounds, 3);
+    await waitFor(
+      () =>
+        store.listActiveDispatches(m.id).length === 0 &&
+        !bus.activeExchanges.has(m.id) &&
+        store.listMessages(m.id).filter((msg) => msg.sender_kind === 'seat').length >= 8,
+      5000,
+    );
+
+    const addedSeatMsgs = store
+      .listMessages(m.id)
+      .slice(beforeMsgs)
+      .filter((msg) => msg.sender_kind === 'seat');
+    assert.equal(addedSeatMsgs.length, 6); // 3 rounds * 2 seats
+
+    // Pass 3 of X must include Y's Pass 2 reply
+    const xLastCall = agy.sentCalls.filter((c) => c.convId === 'c-x').at(-1);
+    assert.ok(xLastCall.content.includes('第 3/3 回合'));
+
+    // Stop-All during multi-round exchange halts remaining rounds immediately
+    const origSend = agy.sendToConversation.bind(agy);
+    agy.sendToConversation = async (convId, content, opts) => {
+      const r = await origSend(convId, content, opts);
+      bus.stopMeeting(m.id);
+      return r;
+    };
+    const sentBeforeStop = agy.sentCalls.length;
+    await bus.exchangeReplies({ meetingId: m.id, rounds: 5 });
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(bus.activeExchanges.has(m.id), false);
+    assert.ok(agy.sentCalls.length - sentBeforeStop <= 2);
+  } finally {
+    bus.dispose();
+    store.close();
+  }
+});
+
+test('Dispatch cancel guard & newest-first listDispatches ordering', () => {
+  const store = new MeetingStore(':memory:');
+  const agy = createMockAgyClient();
+  const bus = new MeetingBus({ store, agyClient: agy, guardrails: FAST_GUARDRAILS });
+
+  try {
+    const m = store.ensureDefaultMeeting();
+    const s = store.addSeat(m.id, { convId: 'conv-q', alias: '測試席' }).seat;
+
+    const waiting = store.createDispatch({
+      meeting_id: m.id,
+      round_id: 'r-w',
+      turn_id: 't-w',
+      seat_id: s.id,
+      conv_id: s.conv_id,
+      seat_label: s.alias,
+      prompt: 'hi',
+      status: 'waiting_reply',
+    });
+    const refused = bus.cancelDispatch(waiting.id);
+    assert.equal(refused.ok, false);
+
+    // Insert 65 dispatches after `waiting` and ensure listDispatches(limit=60) returns the newest rows
+    const origNow = Date.now;
+    let fakeTs = origNow() + 10_000;
+    Date.now = () => ++fakeTs;
+    let lastId = '';
+    try {
+      for (let i = 0; i < 65; i += 1) {
+        const row = store.createDispatch({
+          meeting_id: m.id,
+          round_id: `r-${i}`,
+          turn_id: `t-${i}`,
+          seat_id: s.id,
+          conv_id: s.conv_id,
+          seat_label: s.alias,
+          prompt: 'hi',
+          status: 'done',
+        });
+        lastId = row.id;
+      }
+    } finally {
+      Date.now = origNow;
+    }
+
+    const recent60 = store.listDispatches(m.id, { limit: 60 });
+    assert.equal(recent60.length, 60);
+    assert.equal(recent60[recent60.length - 1].id, lastId);
+  } finally {
+    bus.dispose();
+    store.close();
+  }
+});
+
+test('AgyClient.findTurnReply idle_tail_fallback skips post-SYSTEM_MESSAGE output', () => {
+  const tmpRoot = mkdtempSync(join(tmpdir(), 'mr-idle-tail-'));
+  try {
+    const convId = 'conv-idle-tail';
+    const logsDir = join(tmpRoot, 'brain', convId, '.system_generated', 'logs');
+    mkdirSync(logsDir, { recursive: true });
+
+    const lines = [
+      JSON.stringify({ type: 'USER_INPUT', status: 'DONE', content: 'prompt without matching tag' }),
+      JSON.stringify({ type: 'PLANNER_RESPONSE', status: 'DONE', model: 'flash', content: '真正的回覆內容' }),
+      JSON.stringify({ type: 'SYSTEM_MESSAGE', status: 'DONE', content: 'background ping' }),
+      JSON.stringify({ type: 'PLANNER_RESPONSE', status: 'DONE', model: 'flash', content: '不相關的背景通知回覆' }),
+    ];
+    writeFileSync(join(logsDir, 'transcript_full.jsonl'), lines.join('\n') + '\n', 'utf8');
+
+    const client = new AgyClient({ appDataDir: tmpRoot });
+    const res = client.findTurnReply(convId, 'missing-turn-id', 0, 'RUN_STATE_IDLE');
+    assert.equal(res.found, true);
+    assert.equal(res.matchedBy, 'idle_tail_fallback');
+    assert.equal(res.content, '真正的回覆內容');
+  } finally {
+    rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('computeStateVersion reflects cross-meeting creation, rename, close, and deletion', () => {
+  const store = new MeetingStore(':memory:');
+  try {
+    const m1 = store.createMeeting('場次 1');
+    const v0 = store.computeStateVersion(m1.id);
+
+    const m2 = store.createMeeting('場次 2');
+    const v1 = store.computeStateVersion(m1.id);
+    assert.notEqual(v1, v0, 'Creating a second meeting must invalidate ETag for m1');
+
+    store.updateMeeting(m2.id, { title: '場次 2（改名）' });
+    const v2 = store.computeStateVersion(m1.id);
+    assert.notEqual(v2, v1, 'Renaming m2 must invalidate ETag for m1');
+
+    store.closeMeeting(m2.id);
+    const v3 = store.computeStateVersion(m1.id);
+    assert.notEqual(v3, v2, 'Closing m2 must invalidate ETag for m1');
+
+    const m3 = store.createMeeting('場次 3');
+    const v4 = store.computeStateVersion(m1.id);
+    store.deleteMeeting(m3.id);
+    const v5 = store.computeStateVersion(m1.id);
+    assert.notEqual(v5, v4, 'Deleting m3 must invalidate ETag for m1');
+  } finally {
     store.close();
   }
 });

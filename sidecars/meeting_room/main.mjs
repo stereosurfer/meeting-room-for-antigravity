@@ -77,8 +77,11 @@ app.api(
   async (data) => {
     const meetings = store.listMeetings();
     const requestedId = typeof data?.meetingId === 'string' ? data.meetingId.trim() : '';
+    const requestedMeeting = requestedId ? store.getMeeting(requestedId) : null;
     const activeMeeting =
-      (requestedId && store.getMeeting(requestedId)) || meetings[0] || store.ensureDefaultMeeting();
+      (requestedMeeting && requestedMeeting.status !== 'closed' ? requestedMeeting : null) ||
+      meetings[0] ||
+      store.ensureDefaultMeeting();
 
     const etag = store.computeStateVersion(activeMeeting.id);
     const includeConvs = data?.includeConversations === '1' || data?.includeConversations === 'true';
@@ -211,6 +214,7 @@ app.api(
       targetSeatIds: data?.targetSeatIds,
       readOnly: data?.readOnly !== false,
       lang: data?.lang,
+      turns: data?.turns,
     });
   },
   'POST',
@@ -350,6 +354,7 @@ app.api(
       targetSeatIds: data?.targetSeatIds,
       readOnly: data?.readOnly !== false,
       lang: data?.lang,
+      rounds: data?.rounds,
     });
   },
   'POST',

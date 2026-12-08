@@ -98,6 +98,13 @@
               <button class="mr-seg-btn" data-mode="round_robin" type="button" data-i18n="modeRoundRobin">輪流接力</button>
             </div>
             <button id="exchange-replies-btn" class="mr-btn mr-btn-sm mr-btn-primary" type="button" data-i18n="exchangeRepliesBtn" data-i18n-title="exchangeRepliesTitle" title="把各席最新回覆互相轉發給彼此，一鍵開始對談" disabled>互相回應</button>
+            <select id="relay-turns-select" class="mr-select mr-turns-select" data-i18n-aria-label="relayTurnsLabel" data-i18n-title="relayTurnsTitle" aria-label="連續回合數（1–5 回合）" title="設定輪流接力或互相回應的連續回合數（上限 5 回合）">
+              <option value="1">1 回合</option>
+              <option value="2">2 回合</option>
+              <option value="3">3 回合</option>
+              <option value="4">4 回合</option>
+              <option value="5">5 回合</option>
+            </select>
           </div>
           <div class="mr-seg" role="group" data-i18n-aria-label="viewModeGroup" aria-label="檢視模式">
             <button class="mr-seg-btn" data-view="timeline" type="button" data-i18n="viewTimeline">群聊時間軸</button>

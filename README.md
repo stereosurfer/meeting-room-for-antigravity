@@ -1,6 +1,6 @@
 # Meeting Room for Antigravity
 
-Bring multiple existing Antigravity Desktop conversations into one live roundtable. Drag conversations into locked seats, run Directed, Blind First-Round, or Round-Robin discussions, keep conversations safe with strict guardrails and instant Stop-All, and optionally run dual-model Goldfish red-team reviews, Round 2 cross-critique, and four-column Markdown minutes with human-approved writeback.
+Bring multiple existing Antigravity Desktop conversations into one live roundtable. Drag conversations into locked seats, run Directed, Blind First-Round, 1–5 turn Round-Robin, or 1-click Exchange Replies discussions, keep conversations safe with strict guardrails and instant Stop-All, cleanly close or delete finished rooms with Goldfish cleanup, and optionally run dual-model Goldfish red-team reviews, Round 2 cross-critique, and four-column Markdown minutes with human-approved writeback.
 
 - **Bilingual UI & Prompts (`EN` / `繁中`)**: Auto-detects UI language on startup (`?lang=`, saved preference, or browser locale) and lets you switch instantly between **English** and **Traditional Chinese** from the top bar. Both the UI and backend meeting/Goldfish/minutes prompts follow the active language.
 - **Zero External Dependencies**: Runs on Antigravity Desktop (`hub-2.38+`) using Node.js 22+ built-ins (`node:sqlite`, `fetch`) with no `npm install` step.
@@ -29,11 +29,12 @@ Bring multiple existing Antigravity Desktop conversations into one live roundtab
   - Live list from `ConversationService/ListConversations` with keyword search, **project filter dropdown** (`#pool-project-filter`, resolved via `ListProjects` / `agentapi get-conversation-metadata`), status filter (`All` / `Idle` / `Busy`), and tail-read context token health badges.
 - **Seat Management**:
   - Drag or `+ Seat` conversations into locked seats, drag horizontally to reorder, double-click aliases to rename locally (never alters original Antigravity conversation titles), toggle per-seat `Auto-Wake`, or jump back to any source conversation via `window.sidecar.ui.toggleConversation`.
-- **3 Turn Modes & Dual Stage Views**:
-  - **Directed**: `@alias`, `@all`, or selected seat chips.
+- **Turn Modes, 1–5 Turn Auto-Exchange & Room Lifecycle**:
+  - **Directed**: `@alias`, `@all`, or selected seat chips — parallel rounds preserve peer cursors so follow-up turns automatically include prior peer replies.
   - **Blind Round 1**: Parallel Round 1 where seats cannot see each other's drafts.
-  - **Round-Robin**: Sequential dispatch in locked seat order, feeding incremental summaries.
-  - Switch between **Timeline** and **Compare** views, plus create/switch meetings (`+ New Room` & `#meeting-select`).
+  - **Round-Robin (1–5 Turns)**: Sequential cyclic dispatch in locked seat order for 1 to 5 continuous turns via the `#relay-turns-select` selector.
+  - **1-Click Exchange Replies (1–5 Rounds)**: Automatically relays each seat's latest reply to every other seat across 1 to 5 back-and-forth rounds (`#exchange-replies-btn`) without manual copy-paste.
+  - **Dual Stage Views & Room Lifecycle**: Switch between **Timeline** and **Compare** views, create/switch rooms (`+ New Room` & `#meeting-select` with cross-view ETag sync), and cleanly close rooms via **End Room** (`Archive` or `Delete` room with optional whitelisted Goldfish cleanup).
 - **Busy Queue & Force-Send Override**:
   - Busy target conversations (`RUN_STATE_RUNNING`) default cleanly to `queued_busy` and auto-send when idle, with a manual **Send Now** override button when urgent.
 
@@ -49,7 +50,7 @@ Bring multiple existing Antigravity Desktop conversations into one live roundtab
 ## Security & Anti-Runaway Guardrails
 
 - **Instant Stop-All**: Clears pending queues, aborts reply watchers, bumps the round abort epoch, and surfaces 1-click jump buttons for any mid-turn conversations so nothing auto-resumes.
-- **Relay Protection**: Enforces `MAX_AUTO_HOPS = 2`, per-seat **90-second auto-wakeup cooldown** (`AUTO_COOLDOWN_MS`), per-hour wakeup cap (`AUTO_MAX_PER_HOUR = 12`), and explicit `[MR-TURN:<id>]` read-only discussion prefixes on meeting rounds.
+- **Relay & Capture Protection**: Enforces `MAX_AUTO_HOPS = 5` (configurable 1–5 continuous turns in UI), per-seat **2-second auto-wakeup cooldown** (`AUTO_COOLDOWN_MS`), per-hour wakeup cap (`AUTO_MAX_PER_HOUR = 30`), fair per-speaker delta budgeting (`MAX_CONTEXT_DELTA_CHARS = 12000`), `SYSTEM_MESSAGE` turn-boundary guards in `findTurnReply`, and explicit `[MR-TURN:<id>]` read-only discussion prefixes on meeting rounds.
 - **Loopback & Credential Isolation**: Sidecar binds strictly to `127.0.0.1` via `SidecarApp`. `ANTIGRAVITY_CSRF_TOKEN` stays in server memory only and is redacted from diagnostic summaries (`<SET len=N>`).
 - **Atomic File Safety**: Minutes export validates paths against user home (`homedir()`) and writes via temp file + `renameSync`.
 

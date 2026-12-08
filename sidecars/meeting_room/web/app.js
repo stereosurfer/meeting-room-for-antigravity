@@ -39,6 +39,7 @@ const uiState = {
   editingSeatId: '',
   stopNotice: null,
   poolCollapsed: false,
+  relayTurns: 1,
   lastSeatRenderKey: '',
   lastDispatchRenderKey: '',
   lastMeetingsSelectKey: '',
@@ -85,6 +86,15 @@ function applyStaticI18n() {
   }
   for (const el of document.querySelectorAll('[data-i18n-aria-label]')) {
     el.setAttribute('aria-label', tr(el.dataset.i18nAriaLabel));
+  }
+
+  const turnsSelect = document.getElementById('relay-turns-select');
+  if (turnsSelect) {
+    for (const opt of turnsSelect.options) {
+      const n = Number(opt.value);
+      opt.textContent = n === 1 ? tr('relayTurnSingle') : tr('relayTurnPlural', { n });
+    }
+    turnsSelect.value = String(uiState.relayTurns || 1);
   }
 }
 
@@ -828,7 +838,7 @@ function renderStageBar() {
   } else if (mode === 'cross_review') {
     hint.textContent = tr('hintCrossReview');
   } else {
-    hint.textContent = tr('hintRoundRobin', { count: uiState.seats.length });
+    hint.textContent = tr('hintRoundRobin', { count: uiState.seats.length, turns: uiState.relayTurns || 1 });
   }
 }
 
@@ -1220,6 +1230,7 @@ async function handleStartRound() {
       targetSeatIds: [...uiState.selectedSeatIds],
       readOnly,
       lang: uiState.lang,
+      turns: mode === 'round_robin' ? uiState.relayTurns : undefined,
     });
     if (!res.ok) {
       showToast(res.error || tr('toastStartFailed'));
@@ -1246,6 +1257,7 @@ async function handleExchangeReplies() {
       targetSeatIds: uiState.selectedSeatIds.size > 0 ? [...uiState.selectedSeatIds] : [],
       readOnly,
       lang: uiState.lang,
+      rounds: uiState.relayTurns || 1,
     });
     if (!res.ok) {
       showToast(res.error || tr('toastExchangeFailed'));
@@ -1754,6 +1766,15 @@ function bindEvents() {
   document.getElementById('end-mtg-delete-btn').addEventListener('click', () => handleCloseMeeting('delete'));
 
   document.getElementById('stop-round-btn').addEventListener('click', handleStopAll);
+
+  const turnsSelect = document.getElementById('relay-turns-select');
+  if (turnsSelect) {
+    turnsSelect.addEventListener('change', (ev) => {
+      const n = Number(ev.target.value);
+      uiState.relayTurns = n >= 1 && n <= 5 ? n : 1;
+      renderStageBar();
+    });
+  }
 
   document.getElementById('pool-search').addEventListener('input', (ev) => {
     uiState.poolSearch = ev.target.value || '';

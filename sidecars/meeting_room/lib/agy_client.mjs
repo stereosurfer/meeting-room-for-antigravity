@@ -389,13 +389,31 @@ export class AgyClient {
     if (hitCompact) return hitCompact;
 
     // Fallback when conversation returned IDLE and produced new PLANNER_RESPONSE after baseLineCount
+    // Scan only the latest USER_INPUT segment and ignore replies triggered after SYSTEM_MESSAGE.
     if (runState === 'RUN_STATE_IDLE') {
       const scanTail = (lines) => {
         if (lines.length <= baseLineCount) return null;
+        let lastUserIdx = -1;
         for (let k = lines.length - 1; k >= baseLineCount; k -= 1) {
-          const item = lines[k];
-          if (item?.type === 'PLANNER_RESPONSE' && item?.status === 'DONE' && typeof item?.content === 'string' && item.content.trim()) {
+          if (lines[k]?.type === 'USER_INPUT') {
+            lastUserIdx = k;
+            break;
+          }
+        }
+        if (lastUserIdx === -1) return null;
+        let lastDone = null;
+        for (let j = lastUserIdx + 1; j < lines.length; j += 1) {
+          const item = lines[j];
+          if (item?.type === 'USER_INPUT' || item?.type === 'SYSTEM_MESSAGE') break;
+          if (item?.type === 'ERROR_MESSAGE') {
             return {
+              found: true,
+              isError: true,
+              error: item.content || '目標對話回合回報錯誤',
+            };
+          }
+          if (item?.type === 'PLANNER_RESPONSE' && item?.status === 'DONE' && typeof item?.content === 'string' && item.content.trim()) {
+            lastDone = {
               found: true,
               matchedBy: 'idle_tail_fallback',
               content: item.content,
@@ -406,7 +424,7 @@ export class AgyClient {
             };
           }
         }
-        return null;
+        return lastDone;
       };
       const tailFull = scanTail(fullLines);
       if (tailFull) return tailFull;

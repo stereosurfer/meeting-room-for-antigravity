@@ -7,9 +7,9 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 export const GUARDRAILS = Object.freeze({
-  MAX_AUTO_HOPS: 2,
-  AUTO_COOLDOWN_MS: 90_000,
-  AUTO_MAX_PER_HOUR: 12,
+  MAX_AUTO_HOPS: 5,
+  AUTO_COOLDOWN_MS: 2_000,
+  AUTO_MAX_PER_HOUR: 30,
   MAX_CONTEXT_DELTA_CHARS: 12000,
   DEFAULT_CONTEXT_SOFT_CAP: 256_000,
   TURN_POLL_INTERVAL_MS: 1200,

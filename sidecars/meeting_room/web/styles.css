@@ -486,6 +486,13 @@ button { cursor: pointer; }
   gap: 8px;
 }
 
+.mr-turns-select {
+  width: auto;
+  min-width: 78px;
+  padding: 3px 6px;
+  font-size: 12px;
+}
+
 .mr-stage-body {
   flex: 1 1 auto;
   overflow-y: auto;

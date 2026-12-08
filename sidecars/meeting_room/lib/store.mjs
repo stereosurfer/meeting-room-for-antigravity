@@ -524,9 +524,20 @@ export class MeetingStore {
   }
 
   listDispatches(meetingId, { limit = 60 } = {}) {
-    return this.db
-      .prepare('SELECT * FROM pending_dispatches WHERE meeting_id = ? ORDER BY created_at ASC LIMIT ?')
+    const rows = this.db
+      .prepare('SELECT * FROM pending_dispatches WHERE meeting_id = ? ORDER BY created_at DESC LIMIT ?')
       .all(meetingId, Math.max(1, limit));
+    return rows.reverse();
+  }
+
+  listDispatchesForRound(meetingId, roundId) {
+    return this.db
+      .prepare(
+        `SELECT * FROM pending_dispatches
+         WHERE meeting_id = ? AND round_id = ?
+         ORDER BY hop ASC, created_at ASC`,
+      )
+      .all(meetingId, roundId);
   }
 
   listActiveDispatches(meetingId) {
@@ -764,6 +775,7 @@ export class MeetingStore {
   }
 
   computeStateVersion(meetingId) {
+    const meetingsSummary = this.listMeetings().map((row) => [row.id, row.title, row.status, row.updated_at]);
     const m = this.getMeeting(meetingId);
     const seats = this.listSeats(meetingId);
     const msgAgg = this.db
@@ -780,6 +792,7 @@ export class MeetingStore {
       .prepare('SELECT COUNT(*) AS cnt, COALESCE(MAX(approved_at), 0) AS max_app FROM writebacks WHERE meeting_id = ?')
       .get(meetingId);
     const payload = JSON.stringify({
+      meetingsSummary,
       m,
       seats: seats.map((s) => [s.id, s.position, s.alias, s.auto_wake, s.is_temp_goldfish, s.preferred_model, s.last_seen_msg_seq]),
       msgAgg,

@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "meeting-room",
   "displayName": "Meeting Room for Antigravity",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Multi-conversation roundtable for Antigravity Desktop with Directed, Blind & Round-Robin modes, anti-runaway guardrails, Goldfish review, and minutes.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
