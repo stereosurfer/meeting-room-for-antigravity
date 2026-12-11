@@ -593,11 +593,90 @@ button { cursor: pointer; }
   gap: 8px;
   align-items: flex-end;
 }
+.mr-composer-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
 .mr-textarea {
   flex: 1 1 auto;
   resize: vertical;
   min-height: 44px;
   max-height: 120px;
+}
+
+/* Quick Mode default simplification */
+.app-root:not(.is-advanced) .mr-advanced-only {
+  display: none !important;
+}
+.app-root:not(.is-advanced) .mr-status-pill:not(.is-running):not(.is-stopped) {
+  display: none;
+}
+.app-root:not(.is-advanced) #stop-round-btn:disabled {
+  display: none;
+}
+.app-root:not(.is-advanced) .mr-pool {
+  width: 224px;
+}
+.app-root:not(.is-advanced) .mr-pool-head {
+  padding: 7px 10px 4px;
+}
+.app-root:not(.is-advanced) .mr-pool-controls {
+  padding: 0 10px 7px;
+}
+.app-root:not(.is-advanced) .pool-card {
+  padding: 6px 8px;
+  gap: 2px;
+}
+.app-root:not(.is-advanced) .mr-seats-wrap {
+  padding: 6px 12px 7px;
+}
+.seat-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 210px;
+  padding: 4px 7px 4px 9px;
+  border: 1px solid var(--mr-border);
+  border-radius: 999px;
+  background: var(--mr-card);
+  font-size: 12px;
+  color: var(--mr-fg);
+  cursor: grab;
+  flex-shrink: 0;
+}
+.seat-chip.is-working {
+  border-color: var(--mr-warn);
+}
+.seat-chip-name {
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.seat-chip-rm {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--mr-fg-muted);
+  cursor: pointer;
+  padding: 0 3px;
+  font-size: 13px;
+  line-height: 1;
+  border-radius: 999px;
+}
+.seat-chip-rm:hover {
+  color: var(--mr-fg);
+  background: var(--mr-hover);
+}
+.mr-stage-empty-guide {
+  margin: auto 0;
+  padding: 18px 16px;
+  text-align: center;
+  border: 1px dashed var(--mr-border);
+  border-radius: 10px;
+  background: var(--mr-card);
 }
 
 /* Sidebar seat rows */

@@ -1,6 +1,6 @@
 # Meeting Room for Antigravity
 
-Bring multiple existing Antigravity Desktop conversations into one live roundtable. Drag conversations into locked seats, run Directed, Blind First-Round, 1–5 turn Round-Robin, or 1-click Exchange Replies discussions, keep conversations safe with strict guardrails and instant Stop-All, cleanly close or delete finished rooms with Goldfish cleanup, and optionally run dual-model Goldfish red-team reviews, Round 2 cross-critique, and four-column Markdown minutes with human-approved writeback.
+Bring multiple existing Antigravity Desktop conversations into one clean roundtable. Opens by default in **Quick Mode** (`v0.6.0`): add conversations, send your prompt once, and participants reply automatically one after another (default **5 turns**, adjustable `1–5`). Click **Advanced** anytime for Directed/Blind/Exchange controls, dual-model Goldfish red-team reviews, Round 2 cross-critique, four-column Markdown minutes with human-approved writeback, and room lifecycle controls.
 
 - **Bilingual UI & Prompts (`EN` / `繁中`)**: Auto-detects UI language on startup (`?lang=`, saved preference, or browser locale) and lets you switch instantly between **English** and **Traditional Chinese** from the top bar. Both the UI and backend meeting/Goldfish/minutes prompts follow the active language.
 - **Zero External Dependencies**: Runs on Antigravity Desktop (`hub-2.38+`) using Node.js 22+ built-ins (`node:sqlite`, `fetch`) with no `npm install` step.
@@ -9,41 +9,33 @@ Bring multiple existing Antigravity Desktop conversations into one live roundtab
 
 ## Screenshots
 
-### Main Workbench (`EN` UI — Pool, Locked Seats, Goldfish Red-Team & Timeline)
+### Quick Mode Workbench by Default (`EN` UI — Add Chats, Auto-Relay One by One, Adjustable `1–5` Turns)
 
-![Meeting Room for Antigravity — Main Workbench (English UI)](docs/images/ui-workbench-en.png)
+![Meeting Room for Antigravity — Quick Mode Workbench (English UI)](docs/images/ui-workbench-en.png)
 
-### Advanced Deliberation & Four-Column Minutes (`繁體中文` UI — Export & Approved Writeback)
+### Expanded Advanced Workbench & Four-Column Minutes (`繁體中文` UI — Export & Approved Writeback)
 
-![Meeting Room for Antigravity — Advanced Deliberation and Four-Column Minutes (Traditional Chinese UI)](docs/images/ui-minutes-zh.png)
+![Meeting Room for Antigravity — Expanded Advanced Workbench and Four-Column Minutes (Traditional Chinese UI)](docs/images/ui-minutes-zh.png)
 
 ---
 
 ## Features
 
-### Everyday Core Workbench (`Phase 1`)
+### Everyday Quick Mode (Default View)
+- **Zero-Clutter Opening Experience**: Opens directly in Quick Mode with only the essentials — search & `+` conversations on the left, draggable participant chips on top, auto-scrolling chat timeline in the middle, and your prompt box + **1–5 turn selector** (default **`5 turns`**) + **Send** button at the bottom.
+- **Automatic Sequential Relay**: When you send a message, added conversations automatically reply one after another (`Round-Robin`), each receiving the incremental delta from prior speakers under strict read-only guardrails (`1`-seat rooms safely dispatch once without self-looping).
 - **Dual Entrypoints**:
-  - **Right Aux Pane (`SIDECAR_UI_ENTRYPOINT_AUX_PANE`)** at `/` — open **Plugins → Meeting Room** inside any conversation's side panel without leaving your active chat.
-  - **Left Sidebar (`SIDECAR_UI_ENTRYPOINT_SIDEBAR`)** at `/?view=full` — open the wide full-pane Meeting Room workbench directly from the left sidebar for multi-column comparisons.
-- **Conversation Pool & Filtering**:
-  - Live list from `ConversationService/ListConversations` with keyword search, **project filter dropdown** (`#pool-project-filter`, resolved via `ListProjects` / `agentapi get-conversation-metadata`), status filter (`All` / `Idle` / `Busy`), and tail-read context token health badges.
-- **Seat Management**:
-  - Drag or `+ Seat` conversations into locked seats, drag horizontally to reorder, double-click aliases to rename locally (never alters original Antigravity conversation titles), toggle per-seat `Auto-Wake`, or jump back to any source conversation via `window.sidecar.ui.toggleConversation`.
-- **Turn Modes, 1–5 Turn Auto-Exchange & Room Lifecycle**:
-  - **Directed**: `@alias`, `@all`, or selected seat chips — parallel rounds preserve peer cursors so follow-up turns automatically include prior peer replies.
-  - **Blind Round 1**: Parallel Round 1 where seats cannot see each other's drafts.
-  - **Round-Robin (1–5 Turns)**: Sequential cyclic dispatch in locked seat order for 1 to 5 continuous turns via the `#relay-turns-select` selector.
-  - **1-Click Exchange Replies (1–5 Rounds)**: Automatically relays each seat's latest reply to every other seat across 1 to 5 back-and-forth rounds (`#exchange-replies-btn`) without manual copy-paste.
-  - **Dual Stage Views & Room Lifecycle**: Switch between **Timeline** and **Compare** views, create/switch rooms (`+ New Room` & `#meeting-select` with cross-view ETag sync), and cleanly close rooms via **End Room** (`Archive` or `Delete` room with optional whitelisted Goldfish cleanup).
-- **Busy Queue & Force-Send Override**:
-  - Busy target conversations (`RUN_STATE_RUNNING`) default cleanly to `queued_busy` and auto-send when idle, with a manual **Send Now** override button when urgent.
+  - **Right Aux Pane (`SIDECAR_UI_ENTRYPOINT_AUX_PANE`)** at `/` — open **Plugins → Meeting Room** beside your active chat.
+  - **Left Sidebar (`SIDECAR_UI_ENTRYPOINT_SIDEBAR`)** at `/?view=full` — open the full-pane Meeting Room workbench from the left sidebar.
 
-### Collapsible Advanced Deliberation (`Phase 2`, hidden by default behind `Advanced`)
+### Collapsible Advanced Workbench (Hidden Behind `Advanced` / `進階`)
+- **Advanced Pool & Seat Controls**: Project filter dropdown (`#pool-project-filter`), Idle/Busy filter, token health badges, per-seat `Auto-Wake`, `@mention` seat selection, local alias renaming, and 1-click `Open Chat` (`window.sidecar.ui.toggleConversation`).
+- **Turn Modes, Exchange Replies & Dual Views**: Switch between **Directed** (`@alias` / `@all`), **Blind Round 1** (isolated drafts), **Round-Robin** (`1–5 turns`), and 1-click **Exchange Replies** (`1–5` back-and-forth rounds), toggle **Timeline** vs. side-by-side **Compare**, and manage rooms via **+ New Room** / **End Room** (`Archive` or `Delete` with Goldfish cleanup).
+- **Busy Queue & Force-Send Override**: Busy target conversations (`RUN_STATE_RUNNING`) default to `queued_busy` and auto-send when idle, with a manual **Send Now** override button.
 - **Goldfish Red-Team**: Spawn blank, zero-history temporary conversations (single seat or one-click 2-model team such as Claude Sonnet + Gemini Pro) to challenge blind spots without conversation bias.
 - **Round 2 Cross-Review**: Compiles Round 1 stances and directs all seats (including Goldfish) to surface verifiable flaws and open questions rather than agreeing blindly.
 - **Four-Column Minutes & `.md` Export**: Instant deterministic local drafting or transient Flash AI JSON refinement (`Consensus` / `Attributed Disagreements` / `Open Questions` / `Blind Spots & Risks`), saved atomically to `<primaryWorkspace>/meetings/YYYY-MM-DD-HHMM-<title>.md`.
-- **Approve-to-Writeback Gate**: Preview exact instructions before dispatching back to an existing conversation; Goldfish seats are blocked from receiving writebacks, and the read-only guardrail is lifted only after explicit checkbox approval.
-- **Whitelist Cleanup**: Prompts with a checklist populated strictly from the SQLite `goldfish_registry` (`is_temp_goldfish`) table and verifies `404` after deletion. Source conversations are never eligible for deletion.
+- **Approve-to-Writeback Gate & Whitelist Cleanup**: Preview exact instructions before dispatching back to an existing conversation (Goldfish blocked), and delete temporary Goldfish seats strictly from the SQLite `goldfish_registry` whitelist.
 
 ---
 

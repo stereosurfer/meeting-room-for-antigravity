@@ -911,7 +911,7 @@ test('Bilingual (EN) mode: English meeting/writeback prompts, Goldfish aliases, 
   const enKeys = Object.keys(MESSAGES.en).sort();
   assert.deepEqual(enKeys, zhKeys);
   assert.equal(t('en', 'sendRoundBtn'), 'Send');
-  assert.equal(t('zh-Hant', 'sendRoundBtn'), '送出議題');
+  assert.equal(t('zh-Hant', 'sendRoundBtn'), '送出');
 });
 
 test('Parallel Round 1 cursor fix & exchangeReplies mutual visibility', async () => {
@@ -1308,5 +1308,51 @@ test('Frontend app.js parses cleanly and preserves timeline scroll state', () =>
     'jump-latest-btn',
   ]) {
     assert.ok(code.includes(token), `app.js should include ${token}`);
+  }
+});
+
+test('Quick Mode defaults: round_robin default room, 1-seat cap, 5-turn selector, and folded advanced controls', async () => {
+  const store = new MeetingStore(':memory:');
+  const agyClient = createMockAgyClient();
+  const bus = new MeetingBus({ store, agyClient, guardrails: FAST_GUARDRAILS });
+  try {
+    const m = store.createMeeting('快速場次');
+    assert.equal(m.mode, 'round_robin');
+
+    const { seat: s1 } = store.addSeat(m.id, { convId: 'conv-only', alias: 'Solo' });
+    const res1 = await bus.startRound({
+      meetingId: m.id,
+      mode: 'round_robin',
+      prompt: '單席不自轉測試',
+      turns: 5,
+    });
+    assert.equal(res1.ok, true);
+    assert.equal(res1.dispatches.length, 1, '1-seat room with turns=5 must dispatch only 1 turn');
+
+    const { seat: s2 } = store.addSeat(m.id, { convId: 'conv-two', alias: 'Peer' });
+    assert.ok(s1.id && s2.id);
+    const res2 = await bus.startRound({
+      meetingId: m.id,
+      mode: 'round_robin',
+      prompt: '雙席自動接力測試',
+      turns: 5,
+    });
+    assert.equal(res2.ok, true);
+    assert.equal(res2.dispatches.length, 5, '2-seat room with turns=5 must schedule 5 sequential turns');
+
+    const htmlPath = join(import.meta.dirname, '..', 'sidecars', 'meeting_room', 'web', 'index.html');
+    const html = readFileSync(htmlPath, 'utf8');
+    assert.ok(html.includes('<option value="5" selected>5 回合</option>'));
+    assert.ok(html.includes('class="mr-stage-bar mr-advanced-only"'));
+    assert.ok(html.includes('class="mr-composer-top mr-advanced-only"'));
+
+    const appPath = join(import.meta.dirname, '..', 'sidecars', 'meeting_room', 'web', 'app.js');
+    const appCode = readFileSync(appPath, 'utf8');
+    assert.ok(appCode.includes('relayTurns: 5'));
+    assert.ok(appCode.includes('advancedOpen: false'));
+    assert.ok(appCode.includes("const mode = isQuickMode ? 'round_robin'"));
+  } finally {
+    bus.dispose();
+    store.close();
   }
 });

@@ -173,7 +173,7 @@ export class MeetingStore {
     this.db
       .prepare(
         `INSERT INTO meetings (id, title, mode, view_mode, status, created_at, updated_at)
-         VALUES (?, ?, 'directed', 'timeline', 'idle', ?, ?)`,
+         VALUES (?, ?, 'round_robin', 'timeline', 'idle', ?, ?)`,
       )
       .run(id, cleanTitle, now, now);
     return this.getMeeting(id);

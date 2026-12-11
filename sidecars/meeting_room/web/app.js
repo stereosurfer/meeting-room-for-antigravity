@@ -39,7 +39,7 @@ const uiState = {
   editingSeatId: '',
   stopNotice: null,
   poolCollapsed: false,
-  relayTurns: 1,
+  relayTurns: 5,
   lastSeatRenderKey: '',
   lastDispatchRenderKey: '',
   lastMeetingsSelectKey: '',
@@ -100,7 +100,7 @@ function applyStaticI18n() {
       const n = Number(opt.value);
       opt.textContent = n === 1 ? tr('relayTurnSingle') : tr('relayTurnPlural', { n });
     }
-    turnsSelect.value = String(uiState.relayTurns || 1);
+    turnsSelect.value = String(uiState.relayTurns || 5);
   }
 }
 
@@ -300,6 +300,18 @@ function renderSidebar() {
 
 function renderHeader() {
   const m = uiState.activeMeeting;
+  const appRoot = document.getElementById('app-root');
+  if (appRoot) {
+    appRoot.classList.toggle('is-advanced', uiState.advancedOpen);
+  }
+  const agendaInput = document.getElementById('agenda-input');
+  if (agendaInput) {
+    agendaInput.setAttribute(
+      'placeholder',
+      uiState.advancedOpen ? tr('agendaPlaceholder') : tr('quickAgendaPlaceholder'),
+    );
+  }
+
   const selectEl = document.getElementById('meeting-select');
   if (selectEl) {
     const selectKey = JSON.stringify({
@@ -390,6 +402,11 @@ function renderPool() {
   const poolEl = document.getElementById('conv-pool');
   poolEl.classList.toggle('is-collapsed', uiState.poolCollapsed);
 
+  const poolHeading = document.getElementById('pool-heading');
+  if (poolHeading) {
+    poolHeading.textContent = uiState.advancedOpen ? tr('poolHeading') : tr('quickPoolHeading');
+  }
+
   const projectMap = new Map();
   for (const c of uiState.conversations) {
     const key = c.projectId || '__none__';
@@ -479,22 +496,39 @@ function renderPool() {
     const top = document.createElement('div');
     top.className = 'pool-card-top';
 
+    const titleWrap = document.createElement('div');
+    titleWrap.style.display = 'flex';
+    titleWrap.style.alignItems = 'center';
+    titleWrap.style.gap = '6px';
+    titleWrap.style.minWidth = '0';
+
+    if (!uiState.advancedOpen) {
+      const quickDot = document.createElement('span');
+      quickDot.className = `mr-dot ${conv.runState === 'RUN_STATE_RUNNING' ? 'is-running' : 'is-idle'}`;
+      titleWrap.appendChild(quickDot);
+    }
+
     const title = document.createElement('div');
     title.className = 'pool-card-title';
     title.textContent = conv.title || conv.summary || conv.id;
+    titleWrap.appendChild(title);
 
     const addBtn = document.createElement('button');
     addBtn.className = 'mr-btn mr-btn-sm';
     addBtn.type = 'button';
-    addBtn.textContent = isSeated ? tr('seatedBtn') : tr('seatAddBtn');
+    addBtn.textContent = isSeated
+      ? tr('seatedBtn')
+      : uiState.advancedOpen
+        ? tr('seatAddBtn')
+        : tr('quickSeatAddBtn');
     addBtn.disabled = isSeated;
     addBtn.addEventListener('click', () => addConversationToSeat(conv));
 
-    top.appendChild(title);
+    top.appendChild(titleWrap);
     top.appendChild(addBtn);
 
     const meta = document.createElement('div');
-    meta.className = 'pool-card-meta';
+    meta.className = 'pool-card-meta mr-advanced-only';
 
     const dot = document.createElement('span');
     dot.className = `mr-dot ${conv.runState === 'RUN_STATE_RUNNING' ? 'is-running' : 'is-idle'}`;
@@ -527,9 +561,46 @@ function renderPool() {
   }
 }
 
+function _bindSeatDropHandlers(el, seat) {
+  el.draggable = uiState.editingSeatId !== seat.id;
+  el.dataset.seatId = seat.id;
+
+  el.addEventListener('dragstart', (ev) => {
+    ev.dataTransfer.setData('application/x-mr-seat-id', seat.id);
+    ev.dataTransfer.effectAllowed = 'move';
+  });
+
+  el.addEventListener('dragover', (ev) => {
+    ev.preventDefault();
+  });
+
+  el.addEventListener('drop', async (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    const draggedSeatId = ev.dataTransfer.getData('application/x-mr-seat-id');
+    const poolJson = ev.dataTransfer.getData('application/x-mr-pool-conv');
+    const targetIndex = uiState.seats.findIndex((s) => s.id === seat.id);
+    if (draggedSeatId && draggedSeatId !== seat.id) {
+      const order = uiState.seats.map((s) => s.id).filter((id) => id !== draggedSeatId);
+      order.splice(targetIndex, 0, draggedSeatId);
+      await reorderSeats(order);
+    } else if (poolJson) {
+      const payload = JSON.parse(poolJson);
+      await addConversationToSeat(
+        { id: payload.convId, title: payload.origTitle, projectId: payload.projectId },
+        targetIndex,
+      );
+    }
+  });
+}
+
 function renderSeatStrip() {
   const strip = document.getElementById('seat-strip');
   document.getElementById('seats-count').textContent = tr('seatsCount', { count: uiState.seats.length });
+  const seatsHeading = document.getElementById('seats-heading');
+  if (seatsHeading) {
+    seatsHeading.textContent = uiState.advancedOpen ? tr('seatsHeading') : tr('quickSeatsHeading');
+  }
 
   // Do not rebuild DOM while user is typing an inline alias edit
   if (uiState.editingSeatId && strip.contains(document.activeElement)) {
@@ -539,6 +610,7 @@ function renderSeatStrip() {
   const convMap = new Map(uiState.conversations.map((c) => [c.id, c]));
   const seatRenderKey = JSON.stringify({
     lang: uiState.lang,
+    advancedOpen: uiState.advancedOpen,
     editingSeatId: uiState.editingSeatId,
     seats: uiState.seats.map((seat) => {
       const conv = convMap.get(seat.conv_id);
@@ -579,39 +651,47 @@ function renderSeatStrip() {
       (d) => d.seat_id === seat.id && ['queued_busy', 'sending', 'waiting_reply'].includes(d.status),
     );
     const isSelected = uiState.selectedSeatIds.has(seat.id);
+    const isBusy = conv?.runState === 'RUN_STATE_RUNNING' || Boolean(activeDispatch);
+
+    if (!uiState.advancedOpen) {
+      const chip = document.createElement('div');
+      chip.className = `seat-chip ${activeDispatch ? 'is-working' : ''}`;
+      _bindSeatDropHandlers(chip, seat);
+
+      const dot = document.createElement('span');
+      dot.className = `mr-dot ${isBusy ? 'is-running' : 'is-idle'}`;
+      chip.appendChild(dot);
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'seat-chip-name';
+      nameEl.textContent = `${seat.position + 1}. ${seat.alias}`;
+      nameEl.title = seat.orig_title || seat.alias;
+      chip.appendChild(nameEl);
+
+      if (seat.is_temp_goldfish) {
+        const gfBadge = document.createElement('span');
+        gfBadge.className = 'mr-badge is-goldfish';
+        gfBadge.textContent = tr('goldfishBadge');
+        chip.appendChild(gfBadge);
+      }
+
+      const rmBtn = document.createElement('button');
+      rmBtn.className = 'seat-chip-rm';
+      rmBtn.type = 'button';
+      rmBtn.textContent = '×';
+      rmBtn.title = tr('removeSeatTitle');
+      rmBtn.addEventListener('click', async () => {
+        await apiPost('/api/seats/remove', { seatId: seat.id });
+        await fetchState({ force: true });
+      });
+      chip.appendChild(rmBtn);
+      strip.appendChild(chip);
+      continue;
+    }
 
     const card = document.createElement('div');
     card.className = `seat-card ${isSelected ? 'is-selected' : ''} ${activeDispatch ? 'is-working' : ''}`;
-    card.draggable = uiState.editingSeatId !== seat.id;
-    card.dataset.seatId = seat.id;
-
-    card.addEventListener('dragstart', (ev) => {
-      ev.dataTransfer.setData('application/x-mr-seat-id', seat.id);
-      ev.dataTransfer.effectAllowed = 'move';
-    });
-
-    card.addEventListener('dragover', (ev) => {
-      ev.preventDefault();
-    });
-
-    card.addEventListener('drop', async (ev) => {
-      ev.preventDefault();
-      ev.stopPropagation();
-      const draggedSeatId = ev.dataTransfer.getData('application/x-mr-seat-id');
-      const poolJson = ev.dataTransfer.getData('application/x-mr-pool-conv');
-      const targetIndex = uiState.seats.findIndex((s) => s.id === seat.id);
-      if (draggedSeatId && draggedSeatId !== seat.id) {
-        const order = uiState.seats.map((s) => s.id).filter((id) => id !== draggedSeatId);
-        order.splice(targetIndex, 0, draggedSeatId);
-        await reorderSeats(order);
-      } else if (poolJson) {
-        const payload = JSON.parse(poolJson);
-        await addConversationToSeat(
-          { id: payload.convId, title: payload.origTitle, projectId: payload.projectId },
-          targetIndex,
-        );
-      }
-    });
+    _bindSeatDropHandlers(card, seat);
 
     // Top row: position + dot + alias (or inline input) + remove
     const top = document.createElement('div');
@@ -624,7 +704,6 @@ function renderSeatStrip() {
     leftTop.style.minWidth = '0';
 
     const dot = document.createElement('span');
-    const isBusy = conv?.runState === 'RUN_STATE_RUNNING' || Boolean(activeDispatch);
     dot.className = `mr-dot ${isBusy ? 'is-running' : 'is-idle'}`;
     leftTop.appendChild(dot);
 
@@ -906,6 +985,7 @@ function renderStageBody() {
   const latestSeq = uiState.messages.length > 0 ? Number(uiState.messages[uiState.messages.length - 1].seq || 0) : 0;
   const stageKey = JSON.stringify({
     lang: uiState.lang,
+    advancedOpen: uiState.advancedOpen,
     meetingId: uiState.meetingId,
     viewMode,
     msgCount: uiState.messages.length,
@@ -938,8 +1018,8 @@ function renderStageBody() {
 
   if (uiState.messages.length === 0) {
     const empty = document.createElement('div');
-    empty.className = 'mr-note';
-    empty.textContent = tr('stageEmpty');
+    empty.className = uiState.advancedOpen ? 'mr-note' : 'mr-note mr-stage-empty-guide';
+    empty.textContent = uiState.advancedOpen ? tr('stageEmpty') : tr('quickStageEmpty');
     body.appendChild(empty);
     uiState.forceScrollBottom = false;
     uiState.hasUnreadBelow = false;
@@ -1321,8 +1401,9 @@ async function handleStartRound() {
     return;
   }
   const sendBtn = document.getElementById('send-round-btn');
-  const readOnly = document.getElementById('readonly-guard-check').checked;
-  const mode = uiState.activeMeeting?.mode || 'directed';
+  const isQuickMode = !uiState.advancedOpen;
+  const readOnly = isQuickMode ? true : document.getElementById('readonly-guard-check').checked;
+  const mode = isQuickMode ? 'round_robin' : uiState.activeMeeting?.mode || 'round_robin';
   sendBtn.disabled = true;
   try {
     const res = await apiPost('/api/rounds/start', {
@@ -1332,7 +1413,7 @@ async function handleStartRound() {
       targetSeatIds: [...uiState.selectedSeatIds],
       readOnly,
       lang: uiState.lang,
-      turns: mode === 'round_robin' ? uiState.relayTurns : undefined,
+      turns: mode === 'round_robin' ? uiState.relayTurns || 5 : undefined,
     });
     if (!res.ok) {
       showToast(res.error || tr('toastStartFailed'));
@@ -1825,16 +1906,27 @@ function bindEvents() {
     await fetchState({ includeConversations: true, force: true });
   });
 
+  const setAdvancedOpen = async (nextOpen) => {
+    uiState.advancedOpen = Boolean(nextOpen);
+    uiState.lastSeatRenderKey = '';
+    uiState.lastStageRenderKey = '';
+    if (!uiState.advancedOpen && uiState.activeMeeting?.view_mode !== 'timeline' && uiState.meetingId) {
+      await apiPost('/api/meetings/update', {
+        meetingId: uiState.meetingId,
+        view_mode: 'timeline',
+      });
+      await fetchState({ force: true });
+      return;
+    }
+    renderAll();
+  };
+
   document.getElementById('toggle-advanced-btn').addEventListener('click', () => {
-    uiState.advancedOpen = !uiState.advancedOpen;
-    renderHeader();
-    renderAdvancedBar();
+    setAdvancedOpen(!uiState.advancedOpen);
   });
 
   document.getElementById('close-advanced-btn').addEventListener('click', () => {
-    uiState.advancedOpen = false;
-    renderHeader();
-    renderAdvancedBar();
+    setAdvancedOpen(false);
   });
 
   document.getElementById('open-goldfish-btn').addEventListener('click', openGoldfishDialog);

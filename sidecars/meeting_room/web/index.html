@@ -32,11 +32,11 @@
         <span class="mr-status-pill" id="meeting-status-pill">閒置</span>
       </div>
       <div class="mr-header-actions">
-        <button id="lang-toggle-btn" class="mr-btn mr-btn-ghost" type="button" aria-label="Switch UI language" title="Switch to English UI">EN</button>
-        <button id="new-meeting-btn" class="mr-btn" type="button" data-i18n="newMeetingBtn">＋ 新場次</button>
-        <button id="end-meeting-btn" class="mr-btn mr-btn-ghost" type="button" data-i18n="endMeetingBtn" data-i18n-title="endMeetingTitle" title="結束並封存或刪除此會議室場次">結束會議室</button>
-        <button id="toggle-advanced-btn" class="mr-btn mr-btn-ghost" type="button" aria-expanded="false">進階功能</button>
+        <button id="new-meeting-btn" class="mr-btn mr-advanced-only" type="button" data-i18n="newMeetingBtn">＋ 新場次</button>
+        <button id="end-meeting-btn" class="mr-btn mr-btn-ghost mr-advanced-only" type="button" data-i18n="endMeetingBtn" data-i18n-title="endMeetingTitle" title="結束並封存或刪除此會議室場次">結束會議室</button>
         <button id="stop-round-btn" class="mr-btn mr-btn-danger" type="button" data-i18n="stopRoundBtn" disabled>停止本輪</button>
+        <button id="lang-toggle-btn" class="mr-btn mr-btn-ghost" type="button" aria-label="Switch UI language" title="Switch to English UI">EN</button>
+        <button id="toggle-advanced-btn" class="mr-btn mr-btn-ghost" type="button" aria-expanded="false">進階</button>
       </div>
     </header>
 
@@ -58,15 +58,15 @@
       <!-- Left: Conversation Pool -->
       <aside id="conv-pool" class="mr-pool">
         <div class="mr-pool-head">
-          <div class="mr-section-label" data-i18n="poolHeading">既有對話池</div>
-          <button id="refresh-convs-btn" class="mr-btn mr-btn-sm" type="button" data-i18n="refreshBtn">重整</button>
+          <div id="pool-heading" class="mr-section-label" data-i18n="quickPoolHeading">加入對話</div>
+          <button id="refresh-convs-btn" class="mr-btn mr-btn-sm mr-btn-ghost" type="button" data-i18n="refreshBtn">重整</button>
         </div>
         <div class="mr-pool-controls">
           <input id="pool-search" class="mr-input" type="search" data-i18n-placeholder="poolSearchPlaceholder" placeholder="搜尋對話標題或摘要…" />
-          <select id="pool-project-filter" class="mr-select" data-i18n-aria-label="projectFilterLabel" aria-label="依專案篩選對話">
+          <select id="pool-project-filter" class="mr-select mr-advanced-only" data-i18n-aria-label="projectFilterLabel" aria-label="依專案篩選對話">
             <option value="all">全部專案</option>
           </select>
-          <div class="mr-seg" role="group" data-i18n-aria-label="statusFilterGroup" aria-label="狀態篩選">
+          <div class="mr-seg mr-advanced-only" role="group" data-i18n-aria-label="statusFilterGroup" aria-label="狀態篩選">
             <button class="mr-seg-btn is-active" data-pool-filter="all" type="button" data-i18n="filterAll">全部</button>
             <button class="mr-seg-btn" data-pool-filter="idle" type="button" data-i18n="filterIdle">閒置</button>
             <button class="mr-seg-btn" data-pool-filter="running" type="button" data-i18n="filterRunning">忙碌</button>
@@ -80,7 +80,7 @@
         <!-- Top Seat Dropzone -->
         <section class="mr-seats-wrap">
           <div class="mr-seats-head">
-            <span class="mr-section-label" data-i18n="seatsHeading">會議室席位（可拖曳排序）</span>
+            <span id="seats-heading" class="mr-section-label" data-i18n="quickSeatsHeading">參與對話（依序輪流發言，可拖曳排序）</span>
             <span id="seats-count" class="mr-meta">0 席</span>
           </div>
           <div id="seat-strip" class="mr-seat-strip" data-i18n-aria-label="seatsAreaLabel" aria-label="會議室席位區"></div>
@@ -89,8 +89,8 @@
         <!-- Busy Queue / Active Dispatch Strip -->
         <section id="dispatch-strip" class="mr-dispatch-strip hidden"></section>
 
-        <!-- Stage Controls (Exposed, No Dropdowns) -->
-        <section class="mr-stage-bar">
+        <!-- Advanced Stage Controls (hidden in Quick Mode) -->
+        <section class="mr-stage-bar mr-advanced-only">
           <div class="mr-stage-left">
             <div class="mr-seg" role="group" data-i18n-aria-label="speechModeGroup" aria-label="發言模式">
               <button class="mr-seg-btn" data-mode="directed" type="button" data-i18n="modeDirected">點名制</button>
@@ -98,13 +98,6 @@
               <button class="mr-seg-btn" data-mode="round_robin" type="button" data-i18n="modeRoundRobin">輪流接力</button>
             </div>
             <button id="exchange-replies-btn" class="mr-btn mr-btn-sm mr-btn-primary" type="button" data-i18n="exchangeRepliesBtn" data-i18n-title="exchangeRepliesTitle" title="把各席最新回覆互相轉發給彼此，一鍵開始對談" disabled>互相回應</button>
-            <select id="relay-turns-select" class="mr-select mr-turns-select" data-i18n-aria-label="relayTurnsLabel" data-i18n-title="relayTurnsTitle" aria-label="連續回合數（1–5 回合）" title="設定輪流接力或互相回應的連續回合數（上限 5 回合）">
-              <option value="1">1 回合</option>
-              <option value="2">2 回合</option>
-              <option value="3">3 回合</option>
-              <option value="4">4 回合</option>
-              <option value="5">5 回合</option>
-            </select>
           </div>
           <div class="mr-seg" role="group" data-i18n-aria-label="viewModeGroup" aria-label="檢視模式">
             <button class="mr-seg-btn" data-view="timeline" type="button" data-i18n="viewTimeline">群聊時間軸</button>
@@ -117,7 +110,7 @@
 
         <!-- Bottom Composer -->
         <footer class="mr-composer">
-          <div class="mr-composer-top">
+          <div class="mr-composer-top mr-advanced-only">
             <label class="mr-check">
               <input id="readonly-guard-check" type="checkbox" checked />
               <span data-i18n="readonlyCheckLabel">預設唯讀討論護欄（僅分析建議，不修改檔案）</span>
@@ -125,8 +118,17 @@
             <span id="composer-hint" class="mr-meta"></span>
           </div>
           <div class="mr-composer-row">
-            <textarea id="agenda-input" class="mr-textarea" rows="2" data-i18n-placeholder="agendaPlaceholder" placeholder="輸入議題或 @別名 / @all（Cmd/Ctrl + Enter 送出）…"></textarea>
-            <button id="send-round-btn" class="mr-btn mr-btn-primary" type="button" data-i18n="sendRoundBtn">送出議題</button>
+            <textarea id="agenda-input" class="mr-textarea" rows="2" data-i18n-placeholder="quickAgendaPlaceholder" placeholder="輸入想討論的內容，送出後各對話會依序自動回覆（Cmd/Ctrl + Enter）…"></textarea>
+            <div class="mr-composer-actions">
+              <select id="relay-turns-select" class="mr-select mr-turns-select" data-i18n-aria-label="relayTurnsLabel" data-i18n-title="relayTurnsTitle" aria-label="自動接力回合數（1–5 回合）" title="設定自動依序回覆的總回合數（預設 5 回合，可調整 1–5）">
+                <option value="1">1 回合</option>
+                <option value="2">2 回合</option>
+                <option value="3">3 回合</option>
+                <option value="4">4 回合</option>
+                <option value="5" selected>5 回合</option>
+              </select>
+              <button id="send-round-btn" class="mr-btn mr-btn-primary" type="button" data-i18n="sendRoundBtn">送出</button>
+            </div>
           </div>
         </footer>
       </main>

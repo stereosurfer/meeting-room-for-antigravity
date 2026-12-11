@@ -134,9 +134,11 @@ export class MeetingBus {
     const parsedTurns = Number.isInteger(Number(turns)) && Number(turns) > 0 ? Number(turns) : 0;
     const totalSlots =
       activeMode === 'round_robin'
-        ? parsedTurns >= 2
-          ? Math.min(parsedTurns, 10)
-          : selectedSeats.length
+        ? selectedSeats.length <= 1
+          ? selectedSeats.length
+          : parsedTurns >= 2
+            ? Math.min(parsedTurns, 10)
+            : selectedSeats.length
         : selectedSeats.length;
 
     const createdDispatches = [];
