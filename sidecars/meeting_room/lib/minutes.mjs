@@ -547,6 +547,22 @@ export class MinutesManager {
       lang: normLang,
     });
 
+    const latestMeeting = this.store.getMeeting(meetingId);
+    if (!latestMeeting) {
+      return {
+        ok: false,
+        errorCode: 'meeting_not_found',
+        error: isEn ? 'Meeting room not found' : '找不到指定的會議室場次',
+      };
+    }
+    if (latestMeeting.status === 'closed') {
+      return {
+        ok: false,
+        errorCode: 'meeting_closed',
+        error: isEn ? 'This meeting room was closed while generating minutes' : '會議室在整理紀要期間已結束，已取消寫入',
+      };
+    }
+
     const saved = this.store.saveMinutes({
       meeting_id: meetingId,
       ...finalPayload,

@@ -641,30 +641,41 @@ export class MeetingStore {
   }
 
   recoverOrphanedDispatches({
-    reason = 'Sidecar 重啟，已重置中斷的排程任務',
-    reasonCode = 'sidecar_restarted',
+    queuedReason = 'Sidecar 重啟，已中止尚未送出的排隊任務',
+    inFlightReason = 'Sidecar 於訊息送出後重啟，請先查看原對話確認是否已執行',
   } = {}) {
     const active = this.listAllActiveDispatches();
     const runningMeetings = this.db.prepare("SELECT id FROM meetings WHERE status = 'running'").all();
     if (active.length === 0 && runningMeetings.length === 0) {
-      return { recoveredDispatches: 0, resetMeetings: 0 };
+      return { recoveredDispatches: 0, recoveredQueued: 0, recoveredInFlight: 0, resetMeetings: 0 };
     }
     const now = Date.now();
     this.db.exec('BEGIN');
     try {
-      const dispRes = this.db
+      const queuedRes = this.db
         .prepare(
           `UPDATE pending_dispatches
-           SET status = 'stopped', reason = ?, reason_code = ?, reason_params_json = '{}', updated_at = ?
-           WHERE status IN ('queued_busy', 'queued_waiting', 'sending', 'waiting_reply')`,
+           SET status = 'stopped', reason = ?, reason_code = 'sidecar_restarted', reason_params_json = '{}', updated_at = ?
+           WHERE status IN ('queued_busy', 'queued_waiting')`,
         )
-        .run(reason, String(reasonCode || 'sidecar_restarted'), now);
+        .run(queuedReason, now);
+      const sentRes = this.db
+        .prepare(
+          `UPDATE pending_dispatches
+           SET status = 'error', reason = ?, reason_code = 'sidecar_restarted_after_send', reason_params_json = '{}', updated_at = ?
+           WHERE status IN ('sending', 'waiting_reply')`,
+        )
+        .run(inFlightReason, now);
       const mtgRes = this.db
         .prepare("UPDATE meetings SET status = 'idle', updated_at = ? WHERE status = 'running'")
         .run(now);
       this.db.exec('COMMIT');
+      const recoveredQueued = Number(queuedRes.changes || 0);
+      const recoveredInFlight = Number(sentRes.changes || 0);
       return {
-        recoveredDispatches: Number(dispRes.changes || 0),
+        recoveredDispatches: recoveredQueued + recoveredInFlight,
+        recoveredQueued,
+        recoveredInFlight,
         resetMeetings: Number(mtgRes.changes || 0),
       };
     } catch (err) {

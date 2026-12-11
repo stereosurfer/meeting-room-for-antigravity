@@ -48,6 +48,25 @@ function isLoopbackHostname(hostname) {
   return hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '[::1]' || hostname === '::1';
 }
 
+function validateHostHeader(host, webPort = 0) {
+  const cleanHost = String(host || '').trim();
+  if (!cleanHost) return true;
+  const m = cleanHost.match(/^(127\.0\.0\.1|localhost|\[::1\])(?::(\d+))?$/i);
+  if (!m) return false;
+  if (webPort > 0 && Number(m[2]) !== Number(webPort)) return false;
+  return true;
+}
+
+export function verifyGetRequest({ req, webPort = 0 } = {}) {
+  const headers = req && typeof req === 'object' ? req.headers : null;
+  if (!headers) return { ok: true };
+  const host = getHeader(headers, 'host');
+  if (host && !validateHostHeader(host, webPort)) {
+    return { ok: false, status: 403, errorCode: 'csrf_rejected', reason: 'invalid_host' };
+  }
+  return { ok: true };
+}
+
 export function verifyPostRequest({ data, req, sessionToken, webPort = 0 } = {}) {
   const headers = req && typeof req === 'object' ? req.headers : null;
   const headerToken = headers ? getHeader(headers, 'x-mr-token') : '';
@@ -85,15 +104,9 @@ export function verifyPostRequest({ data, req, sessionToken, webPort = 0 } = {})
       }
     }
 
-    const host = getHeader(headers, 'host').trim();
-    if (host) {
-      const m = host.match(/^(127\.0\.0\.1|localhost|\[::1\])(?::(\d+))?$/i);
-      if (!m) {
-        return { ok: false, status: 403, errorCode: 'csrf_rejected', reason: 'invalid_host' };
-      }
-      if (webPort > 0 && Number(m[2]) !== Number(webPort)) {
-        return { ok: false, status: 403, errorCode: 'csrf_rejected', reason: 'invalid_host' };
-      }
+    const host = getHeader(headers, 'host');
+    if (host && !validateHostHeader(host, webPort)) {
+      return { ok: false, status: 403, errorCode: 'csrf_rejected', reason: 'invalid_host' };
     }
   }
 

@@ -149,7 +149,9 @@ export class MeetingBus {
       };
     }
 
-    const activeMode = ['directed', 'blind', 'round_robin'].includes(mode) ? mode : meeting.mode || 'directed';
+    const COMPOSER_MODES = new Set(['directed', 'blind', 'round_robin']);
+    const fallbackMode = COMPOSER_MODES.has(meeting.mode) ? meeting.mode : 'round_robin';
+    const activeMode = COMPOSER_MODES.has(mode) ? mode : fallbackMode;
     let selectedSeats = [];
 
     if (activeMode === 'directed') {
@@ -640,6 +642,20 @@ export class MeetingBus {
     this.meetingLangs.set(d.meeting_id, normalizeLang(useLang));
     const openCheck = this._assertOpenMeeting(d.meeting_id, useLang);
     if (!openCheck.ok) return openCheck;
+    if (
+      d.round_mode === 'writeback' ||
+      Boolean(d.send_mode) ||
+      d.reason_code === 'sidecar_restarted_after_send' ||
+      d.reason_code === 'goldfish_cleanup_stop'
+    ) {
+      return {
+        ok: false,
+        errorCode: 'dispatch_cannot_resend',
+        error: isEn
+          ? 'This task was already dispatched, is a writeback, or cannot be auto-resent. Open the source conversation first.'
+          : '此任務已送出、屬核准回寫或不可重複喚醒，請先查看原對話狀態',
+      };
+    }
     if (d.status !== 'queued_busy' && d.status !== 'queued_waiting' && d.status !== 'stopped') {
       return {
         ok: false,
@@ -871,7 +887,7 @@ export class MeetingBus {
         status: 'done',
       });
 
-      this.store.updateMeeting(meetingId, { mode: 'cross_review', status: 'running' });
+      this.store.updateMeeting(meetingId, { status: 'running' });
 
       const createdDispatches = [];
       for (const seat of selectedSeats) {
@@ -1089,7 +1105,7 @@ export class MeetingBus {
       status: 'done',
     });
 
-    this.store.updateMeeting(meetingId, { mode: 'directed', status: 'running' });
+    this.store.updateMeeting(meetingId, { status: 'running' });
 
     const createdDispatches = [];
     for (const seat of selectedSeats) {
@@ -1228,6 +1244,20 @@ export class MeetingBus {
     const openCheck = this._assertOpenMeeting(meetingId, normLang);
     if (!openCheck.ok) return openCheck;
     const meeting = openCheck.meeting;
+
+    const cleanMinutesId = String(minutesId || '').trim();
+    if (cleanMinutesId) {
+      const minutesRow = this.store.getMinutes(cleanMinutesId);
+      if (!minutesRow || minutesRow.meeting_id !== meetingId) {
+        return {
+          ok: false,
+          errorCode: 'minutes_room_mismatch',
+          error: isEn
+            ? 'This minutes draft belongs to a different meeting room'
+            : '此會議紀要草稿屬於另一個會議室，已拒絕跨場次核准回寫',
+        };
+      }
+    }
 
     const seat = this.store.getSeat(seatId);
     if (!seat || seat.meeting_id !== meetingId) {

@@ -96,6 +96,22 @@ export class GoldfishManager {
       };
     }
 
+    const latestMeeting = this.store.getMeeting(meetingId);
+    if (!latestMeeting || latestMeeting.status === 'closed') {
+      await this.agyClient.deleteConversation(createRes.convId);
+      return {
+        ok: false,
+        errorCode: latestMeeting ? 'meeting_closed' : 'meeting_not_found',
+        error: latestMeeting
+          ? isEn
+            ? 'This meeting room is already closed'
+            : '此會議室已結束，無法加入金魚席位'
+          : isEn
+            ? 'Meeting room not found'
+            : '找不到指定的會議室場次',
+      };
+    }
+
     this.store.registerGoldfish({
       convId: createRes.convId,
       meetingId,

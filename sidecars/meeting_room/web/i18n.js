@@ -202,6 +202,7 @@
       err_round_already_running: '目前已有回合進行中，請等待完成或先按「停止本輪」',
       err_dispatch_not_found: '找不到指定的排隊任務',
       err_dispatch_not_forceable: '目前狀態不需強制送出',
+      err_dispatch_cannot_resend: '此任務已送出、屬核准回寫或不可重複喚醒，請先查看原對話狀態',
       err_dispatch_not_cancellable: '此席已送出並等待回覆中，請改用「停止本輪」中止',
       err_seat_not_found: '找不到指定席位',
       err_cross_review_needs_round1: '尚無第一輪席位發言紀錄，請先完成一輪討論再進行二輪交叉互評',
@@ -244,7 +245,8 @@
       reason_cross_review_preparing: '準備進行第二輪交叉互評',
       reason_exchange_preparing: '準備進行互相回應（{passNum}/{totalRounds}）',
       reason_writeback_sending: '核准回寫送出中',
-      reason_sidecar_restarted: 'Sidecar 重啟，已重置中斷的排程任務',
+      reason_sidecar_restarted: 'Sidecar 重啟，已中止尚未送出的排隊任務',
+      reason_sidecar_restarted_after_send: 'Sidecar 於訊息送出後重啟，請先查看原對話確認是否已執行',
     },
 
     en: {
@@ -443,6 +445,7 @@
       err_round_already_running: 'A round is already running. Wait for it to finish or click Stop Round.',
       err_dispatch_not_found: 'Queued task not found',
       err_dispatch_not_forceable: 'Cannot force-send in current state',
+      err_dispatch_cannot_resend: 'This task was already dispatched, is a writeback, or cannot be auto-resent. Open the source conversation first.',
       err_dispatch_not_cancellable: 'Already sent and awaiting reply—click Stop Round instead',
       err_seat_not_found: 'Seat not found',
       err_cross_review_needs_round1: 'No Round 1 participant replies yet—complete one discussion round first',
@@ -485,7 +488,8 @@
       reason_cross_review_preparing: 'Preparing Round 2 cross-review',
       reason_exchange_preparing: 'Preparing exchange ({passNum}/{totalRounds})',
       reason_writeback_sending: 'Sending approved writeback',
-      reason_sidecar_restarted: 'Sidecar restarted; reset interrupted queued tasks',
+      reason_sidecar_restarted: 'Sidecar restarted; halted unsent queued task',
+      reason_sidecar_restarted_after_send: 'Sidecar restarted after send — check the source chat to verify status',
     },
   };
 

@@ -981,6 +981,7 @@ function renderDispatchStrip() {
           const isUserStopped =
             d.reason_code === 'user_stop' ||
             d.reason_code === 'user_cancel' ||
+            d.reason_code === 'goldfish_cleanup_stop' ||
             String(d.reason || '').includes('停止本輪');
           return !isUserStopped;
         })
@@ -1017,7 +1018,16 @@ function renderDispatchStrip() {
     const actions = document.createElement('div');
     actions.className = 'dispatch-actions';
 
-    if (d.status === 'queued_busy' || d.status === 'queued_waiting' || d.status === 'stopped') {
+    const canWakeOrForce =
+      d.status === 'queued_busy' ||
+      d.status === 'queued_waiting' ||
+      (d.status === 'stopped' &&
+        !d.send_mode &&
+        d.round_mode !== 'writeback' &&
+        d.reason_code !== 'sidecar_restarted_after_send' &&
+        d.reason_code !== 'goldfish_cleanup_stop');
+
+    if (canWakeOrForce) {
       const forceBtn = document.createElement('button');
       forceBtn.className = 'mr-btn mr-btn-sm mr-btn-primary';
       forceBtn.type = 'button';
@@ -1061,11 +1071,13 @@ function renderDispatchStrip() {
 
 function renderStageBar() {
   const isQuickMode = !uiState.advancedOpen;
-  const mode = isQuickMode ? 'round_robin' : uiState.activeMeeting?.mode || 'directed';
+  const rawMode = uiState.activeMeeting?.mode;
+  const savedComposerMode = ['directed', 'blind', 'round_robin'].includes(rawMode) ? rawMode : 'round_robin';
+  const mode = isQuickMode ? 'round_robin' : savedComposerMode;
   const viewMode = getEffectiveViewMode();
 
   for (const btn of document.querySelectorAll('[data-mode]')) {
-    btn.classList.toggle('is-active', btn.dataset.mode === (uiState.activeMeeting?.mode || 'directed'));
+    btn.classList.toggle('is-active', btn.dataset.mode === savedComposerMode);
   }
   for (const btn of document.querySelectorAll('[data-view]')) {
     btn.classList.toggle('is-active', btn.dataset.view === viewMode);
@@ -1592,14 +1604,18 @@ async function handleStartRound() {
     return;
   }
   const sendBtn = document.getElementById('send-round-btn');
+  const reqMeetingId = uiState.meetingId;
   const isQuickMode = !uiState.advancedOpen;
   const readOnly = isQuickMode ? true : document.getElementById('readonly-guard-check').checked;
-  const mode = isQuickMode ? 'round_robin' : uiState.activeMeeting?.mode || 'round_robin';
+  const savedComposerMode = ['directed', 'blind', 'round_robin'].includes(uiState.activeMeeting?.mode)
+    ? uiState.activeMeeting.mode
+    : 'round_robin';
+  const mode = isQuickMode ? 'round_robin' : savedComposerMode;
   uiState.sending = true;
   sendBtn.disabled = true;
   try {
     const res = await apiPost('/api/rounds/start', {
-      meetingId: uiState.meetingId,
+      meetingId: reqMeetingId,
       mode,
       prompt,
       targetSeatIds: [...uiState.selectedSeatIds],
@@ -1608,6 +1624,7 @@ async function handleStartRound() {
       turns: mode === 'round_robin' ? uiState.relayTurns || 5 : undefined,
       persistMode: !isQuickMode,
     });
+    if (uiState.meetingId !== reqMeetingId) return;
     if (!res.ok) {
       showToast(formatApiError(res, 'toastStartFailed'));
       return;
@@ -1629,19 +1646,21 @@ async function handleExchangeReplies() {
   }
   const btn = document.getElementById('exchange-replies-btn');
   const agendaInput = document.getElementById('agenda-input');
+  const reqMeetingId = uiState.meetingId;
   const prompt = (agendaInput?.value || '').trim();
   const readOnly = document.getElementById('readonly-guard-check').checked;
   uiState.sending = true;
   if (btn) btn.disabled = true;
   try {
     const res = await apiPost('/api/rounds/exchange', {
-      meetingId: uiState.meetingId,
+      meetingId: reqMeetingId,
       prompt,
       targetSeatIds: uiState.selectedSeatIds.size > 0 ? [...uiState.selectedSeatIds] : [],
       readOnly,
       lang: uiState.lang,
       rounds: uiState.relayTurns || 1,
     });
+    if (uiState.meetingId !== reqMeetingId) return;
     if (!res.ok) {
       showToast(formatApiError(res, 'toastExchangeFailed'));
       return;
@@ -1763,6 +1782,7 @@ function openGoldfishDialog() {
 
 async function handleSpawnGoldfish(mode = 'single') {
   const dlg = document.getElementById('goldfish-dialog');
+  const reqMeetingId = uiState.meetingId;
   const alias = document.getElementById('gf-alias-input').value.trim();
   const rolePrompt = document.getElementById('gf-role-input').value.trim();
   const oneBtn = document.getElementById('gf-spawn-one-btn');
@@ -1773,14 +1793,14 @@ async function handleSpawnGoldfish(mode = 'single') {
     const payload =
       mode === 'dual'
         ? {
-            meetingId: uiState.meetingId,
+            meetingId: reqMeetingId,
             mode: 'dual',
             models: ['claude-sonnet-5-5-high', 'pro'],
             rolePrompt,
             lang: uiState.lang,
           }
         : {
-            meetingId: uiState.meetingId,
+            meetingId: reqMeetingId,
             mode: 'single',
             alias,
             model: uiState.selectedGoldfishModel,
@@ -1788,6 +1808,7 @@ async function handleSpawnGoldfish(mode = 'single') {
             lang: uiState.lang,
           };
     const res = await apiPost('/api/goldfish/spawn', payload);
+    if (uiState.meetingId !== reqMeetingId) return;
     if (!res.ok) {
       showToast(formatApiError(res, 'toastGoldfishFailed'));
       return;
@@ -1808,17 +1829,19 @@ async function handleSpawnGoldfish(mode = 'single') {
 
 async function handleCrossReview() {
   const btn = document.getElementById('cross-review-btn');
+  const reqMeetingId = uiState.meetingId;
   const focusPrompt = document.getElementById('agenda-input').value.trim();
   const readOnly = document.getElementById('readonly-guard-check').checked;
   btn.disabled = true;
   try {
     const res = await apiPost('/api/rounds/cross-review', {
-      meetingId: uiState.meetingId,
+      meetingId: reqMeetingId,
       focusPrompt,
       targetSeatIds: uiState.selectedSeatIds.size > 0 ? [...uiState.selectedSeatIds] : [],
       readOnly,
       lang: uiState.lang,
     });
+    if (uiState.meetingId !== reqMeetingId) return;
     if (!res.ok) {
       showToast(formatApiError(res, 'toastCrossReviewFailed'));
       return;
@@ -1834,14 +1857,16 @@ async function handleCrossReview() {
 }
 
 async function handleGenerateMinutes(useAi, triggerBtn) {
+  const reqMeetingId = uiState.meetingId;
   if (triggerBtn) triggerBtn.disabled = true;
   try {
     if (useAi) showToast(tr('toastMinutesAiRunning'));
     const res = await apiPost('/api/minutes/generate', {
-      meetingId: uiState.meetingId,
+      meetingId: reqMeetingId,
       useAi,
       lang: uiState.lang,
     });
+    if (uiState.meetingId !== reqMeetingId) return;
     if (!res.ok) {
       showToast(formatApiError(res, 'toastMinutesFailed'));
       return;
@@ -1866,11 +1891,12 @@ async function handleSaveMinutesToFile(triggerBtn) {
     showToast(tr('toastSaveNeedDraft'));
     return;
   }
+  const reqMeetingId = uiState.meetingId;
   if (triggerBtn) triggerBtn.disabled = true;
   try {
     const targetDir = document.getElementById('minutes-dir-input')?.value.trim() || uiState.defaultMinutesDir;
     const res = await apiPost('/api/minutes/save', {
-      meetingId: uiState.meetingId,
+      meetingId: reqMeetingId,
       minutesId: uiState.minutesDraft.id,
       title: uiState.minutesDraft.title,
       consensus: uiState.minutesDraft.consensus,
@@ -1881,6 +1907,7 @@ async function handleSaveMinutesToFile(triggerBtn) {
       targetDir,
       lang: uiState.lang,
     });
+    if (uiState.meetingId !== reqMeetingId) return;
     if (!res.ok) {
       showToast(formatApiError(res, 'toastSaveFailed'));
       return;
@@ -1929,11 +1956,12 @@ function openWritebackDialog() {
 async function handleConfirmWriteback() {
   const chk = document.getElementById('wb-approve-check');
   if (!chk.checked) return;
+  const reqMeetingId = uiState.meetingId;
   const confirmBtn = document.getElementById('wb-confirm-btn');
   confirmBtn.disabled = true;
   try {
     const res = await apiPost('/api/minutes/approve-dispatch', {
-      meetingId: uiState.meetingId,
+      meetingId: reqMeetingId,
       minutesId: uiState.minutesDraft?.id || '',
       seatId: uiState.selectedWritebackSeatId,
       instruction: uiState.writebackInstruction,
@@ -1941,6 +1969,10 @@ async function handleConfirmWriteback() {
       approved: true,
       lang: uiState.lang,
     });
+    if (uiState.meetingId !== reqMeetingId) {
+      document.getElementById('writeback-dialog').close();
+      return;
+    }
     if (!res.ok) {
       showToast(formatApiError(res, 'toastWbFailed'));
       return;
@@ -2256,6 +2288,19 @@ function bindEvents() {
       },
       { passive: true },
     );
+  }
+
+  const roomEl = document.querySelector('.mr-room');
+  if (roomEl) {
+    roomEl.addEventListener('click', (ev) => {
+      if (window.innerWidth <= 560 && !uiState.poolCollapsed && !ev.target.closest('button')) {
+        uiState.poolCollapsed = true;
+        uiState.lastPoolRenderKey = '';
+        uiState.lastSeatRenderKey = '';
+        renderPool();
+        renderSeatStrip();
+      }
+    });
   }
 }
 

@@ -19,6 +19,7 @@ import { MinutesManager } from '../sidecars/meeting_room/lib/minutes.mjs';
 import {
   generateSessionToken,
   injectSessionMeta,
+  verifyGetRequest,
   verifyPostRequest,
 } from '../sidecars/meeting_room/lib/security.mjs';
 import { MeetingStore } from '../sidecars/meeting_room/lib/store.mjs';
@@ -465,7 +466,8 @@ test('Phase 2: Round 2 Cross-Review attributes Round 1 stances and wakes Goldfis
     assert.equal(revRes.ok, true);
     await waitFor(() => store.listActiveDispatches(m.id).length === 0);
 
-    assert.equal(store.getMeeting(m.id).mode, 'cross_review');
+    assert.equal(revRes.userMessage.mode, 'cross_review');
+    assert.equal(store.getMeeting(m.id).mode, 'blind', 'Cross-Review must preserve saved composer mode');
     assert.equal(agy.sentCalls.length, 3);
     const gfCall = agy.sentCalls.find((c) => c.convId === spawned.seat.conv_id);
     assert.ok(gfCall);
@@ -1583,11 +1585,20 @@ test('Opus Review #5 & #6 & #8: closed-room guard, minutes cross-room/symlink ch
     });
     assert.equal(dotOk.ok, true);
 
-    // Orphan recovery resets stuck dispatches & running room
-    const dOrphan = store.createDispatch({
+    // Orphan recovery distinguishes queued vs already-delivered dispatches & resets running room
+    const dQueued = store.createDispatch({
       meeting_id: mB.id,
-      round_id: 'r-orph',
-      turn_id: 't-orph',
+      round_id: 'r-orph-q',
+      turn_id: 't-orph-q',
+      seat_id: seatA.id,
+      conv_id: 'c-b',
+      seat_label: 'B',
+      status: 'queued_waiting',
+    });
+    const dSent = store.createDispatch({
+      meeting_id: mB.id,
+      round_id: 'r-orph-s',
+      turn_id: 't-orph-s',
       seat_id: seatA.id,
       conv_id: 'c-b',
       seat_label: 'B',
@@ -1595,10 +1606,14 @@ test('Opus Review #5 & #6 & #8: closed-room guard, minutes cross-room/symlink ch
     });
     store.updateMeeting(mB.id, { status: 'running' });
     const rec = store.recoverOrphanedDispatches();
-    assert.equal(rec.recoveredDispatches, 1);
+    assert.equal(rec.recoveredDispatches, 2);
+    assert.equal(rec.recoveredQueued, 1);
+    assert.equal(rec.recoveredInFlight, 1);
     assert.equal(rec.resetMeetings, 1);
-    assert.equal(store.getDispatch(dOrphan.id).status, 'stopped');
-    assert.equal(store.getDispatch(dOrphan.id).reason_code, 'sidecar_restarted');
+    assert.equal(store.getDispatch(dQueued.id).status, 'stopped');
+    assert.equal(store.getDispatch(dQueued.id).reason_code, 'sidecar_restarted');
+    assert.equal(store.getDispatch(dSent.id).status, 'error');
+    assert.equal(store.getDispatch(dSent.id).reason_code, 'sidecar_restarted_after_send');
     assert.equal(store.getMeeting(mB.id).status, 'idle');
 
     // Close mA and verify NO mutation/action reopens or writes to it
@@ -1740,4 +1755,115 @@ test('Opus Review #7, #10 & #11: partial Goldfish failure, zero CJK in EN errors
     }).reason,
     'invalid_host',
   );
+  assert.equal(
+    verifyGetRequest({ req: { headers: { host: '127.0.0.1:43210' } }, webPort: 43210 }).ok,
+    true,
+  );
+  assert.equal(
+    verifyGetRequest({ req: { headers: { host: 'evil.example:43210' } }, webPort: 43210 }).reason,
+    'invalid_host',
+  );
+});
+
+test('Opus Pass 2 findings: cannot force-resend writeback/delivered tasks, writeback minutes mismatch, composer mode preservation, and mid-flight Goldfish close cleanup', async () => {
+  const store = new MeetingStore(':memory:');
+  const agy = createMockAgyClient();
+  agy.defaultAutoReply = () => 'Reply ok';
+  const bus = new MeetingBus({ store, agyClient: agy, guardrails: { ...FAST_GUARDRAILS, AUTO_COOLDOWN_MS: 0 } });
+  const gf = new GoldfishManager({ store, agyClient: agy, bus });
+  const mins = new MinutesManager({ store, agyClient: agy, config: { dataDir: tmpdir() } });
+
+  try {
+    const mA = store.createMeeting('Room A');
+    const mB = store.createMeeting('Room B');
+    const sA = store.addSeat(mA.id, { convId: 'c-a', alias: 'A' }).seat;
+    const sB = store.addSeat(mA.id, { convId: 'c-b', alias: 'B' }).seat;
+    const sB2 = store.addSeat(mB.id, { convId: 'c-b2', alias: 'B2' }).seat;
+
+    // 1. forceSendDispatch must refuse writeback, already-sent, sidecar_restarted_after_send, and goldfish_cleanup_stop rows
+    const dWb = store.createDispatch({
+      meeting_id: mA.id,
+      round_id: 'r1',
+      turn_id: 't1',
+      seat_id: sA.id,
+      conv_id: 'c-a',
+      seat_label: 'A',
+      round_mode: 'writeback',
+      status: 'stopped',
+      reason_code: 'max_auto_hops',
+    });
+    const dSent = store.createDispatch({
+      meeting_id: mA.id,
+      round_id: 'r2',
+      turn_id: 't2',
+      seat_id: sA.id,
+      conv_id: 'c-a',
+      seat_label: 'A',
+      send_mode: 'as-user',
+      status: 'stopped',
+    });
+    const dClean = store.createDispatch({
+      meeting_id: mA.id,
+      round_id: 'r3',
+      turn_id: 't3',
+      seat_id: sA.id,
+      conv_id: 'c-a',
+      seat_label: 'A',
+      status: 'stopped',
+      reason_code: 'goldfish_cleanup_stop',
+    });
+    assert.equal((await bus.forceSendDispatch(dWb.id, 'en')).errorCode, 'dispatch_cannot_resend');
+    assert.equal((await bus.forceSendDispatch(dSent.id, 'en')).errorCode, 'dispatch_cannot_resend');
+    assert.equal((await bus.forceSendDispatch(dClean.id, 'en')).errorCode, 'dispatch_cannot_resend');
+
+    // 2. dispatchApprovedWriteback rejects minutesId from another meeting
+    store.appendMessage({
+      meeting_id: mA.id,
+      round_id: 'r-m',
+      turn_id: 't-m',
+      sender_kind: 'seat',
+      sender_conv_id: 'c-a',
+      sender_label: 'A',
+      mode: 'round_robin',
+      content: 'Concluded',
+    });
+    const minA = await mins.generateMinutes({ meetingId: mA.id, useAi: false, lang: 'en' });
+    const crossWb = await bus.dispatchApprovedWriteback({
+      meetingId: mB.id,
+      minutesId: minA.minutes.id,
+      seatId: sB2.id,
+      instruction: 'Apply A minutes into B',
+      approved: true,
+      lang: 'en',
+    });
+    assert.equal(crossWb.ok, false);
+    assert.equal(crossWb.errorCode, 'minutes_room_mismatch');
+
+    // 3. exchangeReplies preserves round_robin mode, and legacy cross_review falls back to round_robin on startRound
+    await bus.exchangeReplies({ meetingId: mA.id, rounds: 1, lang: 'en' });
+    await waitFor(() => store.listActiveDispatches(mA.id).length === 0, 3000);
+    assert.equal(store.getMeeting(mA.id).mode, 'round_robin', 'exchangeReplies must preserve composer mode');
+
+    store.updateMeeting(mA.id, { mode: 'cross_review' });
+    const afterCross = await bus.startRound({ meetingId: mA.id, mode: 'cross_review', prompt: 'Next topic', turns: 2, lang: 'en' });
+    assert.equal(afterCross.ok, true);
+    assert.equal(afterCross.userMessage.mode, 'round_robin');
+    await waitFor(() => store.listActiveDispatches(mA.id).length === 0, 3000);
+
+    // 4. Mid-flight room closure during createConversation cleans up spawned Goldfish conversation
+    const origCreate = agy.createConversation.bind(agy);
+    agy.createConversation = async (opts) => {
+      const res = await origCreate(opts);
+      store.closeMeeting(mA.id);
+      return res;
+    };
+    const closedMidFlight = await gf.spawnGoldfish({ meetingId: mA.id, lang: 'en' });
+    assert.equal(closedMidFlight.ok, false);
+    assert.equal(closedMidFlight.errorCode, 'meeting_closed');
+    assert.ok(agy.deletedConvs.length >= 1, 'Temp Goldfish conversation must be deleted if room closed mid-spawn');
+    assert.ok(sB.id);
+  } finally {
+    bus.dispose();
+    store.close();
+  }
 });

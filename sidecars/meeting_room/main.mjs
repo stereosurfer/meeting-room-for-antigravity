@@ -17,7 +17,7 @@ import { getRuntimeConfig, GOLDFISH_MODEL_PRESETS, normalizeLang } from './lib/c
 import { GoldfishManager } from './lib/goldfish.mjs';
 import { MeetingBus } from './lib/meeting_bus.mjs';
 import { MinutesManager } from './lib/minutes.mjs';
-import { generateSessionToken, injectSessionMeta, verifyPostRequest } from './lib/security.mjs';
+import { generateSessionToken, injectSessionMeta, verifyGetRequest, verifyPostRequest } from './lib/security.mjs';
 import { MeetingStore } from './lib/store.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -113,7 +113,11 @@ function postApi(path, handler) {
   );
 }
 
-app.page('/', () => {
+app.page('/', (_data, req) => {
+  const hostCheck = verifyGetRequest({ req, webPort: config.webPort });
+  if (!hostCheck.ok) {
+    return new Response('Forbidden', { status: 403, contentType: 'text/plain' });
+  }
   return new Response(loadIndexHtml(), {
     contentType: 'text/html; charset=utf-8',
     headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate' },
@@ -126,7 +130,14 @@ app.api('/app.js', () => readStaticAsset('app.js', 'application/javascript; char
 
 app.api(
   '/api/conversations',
-  async (data) => {
+  async (data, req) => {
+    const hostCheck = verifyGetRequest({ req, webPort: config.webPort });
+    if (!hostCheck.ok) {
+      return new Response(JSON.stringify({ ok: false, errorCode: 'csrf_rejected', error: 'Invalid Host' }), {
+        status: 403,
+        contentType: 'application/json; charset=utf-8',
+      });
+    }
     const pageSize = Math.min(100, Math.max(10, Number(data?.pageSize || 60)));
     return await agyClient.listConversations({ pageSize, includeArchived: false });
   },
@@ -135,7 +146,14 @@ app.api(
 
 app.api(
   '/api/state',
-  async (data) => {
+  async (data, req) => {
+    const hostCheck = verifyGetRequest({ req, webPort: config.webPort });
+    if (!hostCheck.ok) {
+      return new Response(JSON.stringify({ ok: false, errorCode: 'csrf_rejected', error: 'Invalid Host' }), {
+        status: 403,
+        contentType: 'application/json; charset=utf-8',
+      });
+    }
     const lang = normalizeLang(data?.lang);
     let meetings = store.listMeetings();
     const requestedId = typeof data?.meetingId === 'string' ? data.meetingId.trim() : '';
