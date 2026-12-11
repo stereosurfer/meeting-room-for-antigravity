@@ -239,17 +239,40 @@ export function evaluateAutoDispatchPolicy({
   lastDispatchedAt = 0,
   now = Date.now(),
   guardrails = GUARDRAILS,
+  lang = 'zh-Hant',
 }) {
-  if (!seat) return { allowed: false, reason: '找不到目標席位' };
+  const isEn = normalizeLang(lang) === 'en';
+  if (!seat) {
+    return {
+      allowed: false,
+      reasonCode: 'seat_not_found',
+      params: {},
+      reason: isEn ? 'Target seat not found' : '找不到目標席位',
+    };
+  }
   const maxHops = Number(guardrails?.MAX_AUTO_HOPS ?? GUARDRAILS.MAX_AUTO_HOPS);
   const maxPerHour = Number(guardrails?.AUTO_MAX_PER_HOUR ?? GUARDRAILS.AUTO_MAX_PER_HOUR);
   const cooldownMs = Number(guardrails?.AUTO_COOLDOWN_MS ?? GUARDRAILS.AUTO_COOLDOWN_MS);
 
-  if (hop > maxHops) {
-    return { allowed: false, reason: `已達自動接力上限（最多 ${maxHops} 跳），請手動點名繼續` };
+  if (!isManualUserTrigger && hop > maxHops) {
+    return {
+      allowed: false,
+      reasonCode: 'max_auto_hops',
+      params: { maxHops },
+      reason: isEn
+        ? `Auto-relay limit reached (max ${maxHops} hops). Click Wake Now to continue.`
+        : `已達自動接力上限（最多 ${maxHops} 跳），請按「手動喚醒」或手動點名繼續`,
+    };
   }
   if (!isManualUserTrigger && !seat.auto_wake) {
-    return { allowed: false, reason: `席位「${seat.alias}」已關閉 Auto-Wake，請手動點選喚醒` };
+    return {
+      allowed: false,
+      reasonCode: 'auto_wake_disabled',
+      params: { alias: seat.alias },
+      reason: isEn
+        ? `Seat "${seat.alias}" has Auto-Wake disabled. Click Wake Now to trigger manually.`
+        : `席位「${seat.alias}」已關閉 Auto-Wake，請手動點選喚醒`,
+    };
   }
   if (!isManualUserTrigger && cooldownMs > 0 && lastDispatchedAt > 0) {
     const elapsed = now - Number(lastDispatchedAt);
@@ -257,12 +280,23 @@ export function evaluateAutoDispatchPolicy({
       const remainSec = Math.max(1, Math.ceil((cooldownMs - elapsed) / 1000));
       return {
         allowed: false,
-        reason: `席位「${seat.alias}」仍在自動喚醒冷卻期內（剩餘約 ${remainSec} 秒），請稍候或手動點選喚醒`,
+        reasonCode: 'cooldown_active',
+        params: { alias: seat.alias, seconds: remainSec },
+        reason: isEn
+          ? `Seat "${seat.alias}" is still in auto-wakeup cooldown (${remainSec}s remaining). Wait or click Wake Now.`
+          : `席位「${seat.alias}」仍在自動喚醒冷卻期內（剩餘約 ${remainSec} 秒），請稍候或手動點選喚醒`,
       };
     }
   }
   if (!isManualUserTrigger && recentAutoCount >= maxPerHour) {
-    return { allowed: false, reason: `已達每小時自動喚醒上限（${maxPerHour} 次）` };
+    return {
+      allowed: false,
+      reasonCode: 'rate_limit_hourly',
+      params: { maxPerHour },
+      reason: isEn
+        ? `Hourly auto-wakeup limit reached (${maxPerHour}/hr).`
+        : `已達每小時自動喚醒上限（${maxPerHour} 次）`,
+    };
   }
-  return { allowed: true, reason: 'ok' };
+  return { allowed: true, reasonCode: 'ok', params: {}, reason: 'ok' };
 }

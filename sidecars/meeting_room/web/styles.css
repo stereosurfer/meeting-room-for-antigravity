@@ -60,6 +60,8 @@ button { cursor: pointer; }
 .app-root {
   display: flex;
   flex-direction: column;
+  width: 100%;
+  max-width: 100%;
   height: 100vh;
   overflow: hidden;
 }
@@ -78,7 +80,9 @@ button { cursor: pointer; }
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
+  row-gap: 6px;
   padding: 8px 12px;
   border-bottom: 1px solid var(--mr-border);
   background: var(--mr-bg);
@@ -91,6 +95,14 @@ button { cursor: pointer; }
   align-items: center;
   gap: 8px;
   min-width: 0;
+}
+.mr-header-left {
+  flex: 1 1 140px;
+}
+.mr-header-actions {
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .mr-title {
@@ -113,7 +125,11 @@ button { cursor: pointer; }
   border: 1px solid transparent;
   border-radius: 6px;
   padding: 2px 6px;
-  max-width: 180px;
+  flex: 0 1 180px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   cursor: pointer;
 }
 .mr-title-select:hover {
@@ -235,9 +251,14 @@ button { cursor: pointer; }
 
 /* Workspace Split */
 .mr-workspace {
+  position: relative;
   display: flex;
   flex: 1 1 auto;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   min-height: 0;
+  overflow: hidden;
 }
 
 .mr-pool {
@@ -338,6 +359,8 @@ button { cursor: pointer; }
 /* Right Room */
 .mr-room {
   flex: 1 1 auto;
+  width: 100%;
+  max-width: 100%;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -523,8 +546,13 @@ button { cursor: pointer; }
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px 8px;
   margin-bottom: 4px;
+}
+.msg-head .mr-meta {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .msg-sender {
   font-size: 12px;
@@ -711,8 +739,53 @@ button { cursor: pointer; }
   z-index: 50;
 }
 
+.mr-turns-warn {
+  font-size: 11px;
+  color: var(--mr-warn);
+  line-height: 1.35;
+}
+.seat-empty-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 @media (max-width: 720px) {
-  .mr-pool { width: 205px; }
+  .mr-pool,
+  .app-root:not(.is-advanced) .mr-pool {
+    width: 196px;
+  }
+}
+
+@media (max-width: 560px) {
+  .mr-pool,
+  .app-root:not(.is-advanced) .mr-pool {
+    position: absolute;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    z-index: 25;
+    width: min(260px, 84vw);
+    box-shadow: 4px 0 18px rgba(0, 0, 0, 0.24);
+  }
+  .mr-pool.is-collapsed,
+  .app-root:not(.is-advanced) .mr-pool.is-collapsed {
+    display: none;
+    width: 0;
+    box-shadow: none;
+  }
+  .mr-composer-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .mr-composer-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+  .mr-textarea {
+    width: 100%;
+  }
 }
 
 /* Collapsible Advanced Menu Bar */

@@ -73,16 +73,16 @@ export class AgyClient {
     let lookups = 0;
     for (const [pid, convId] of missing.entries()) {
       if (lookups >= 8) {
-        this.projectNameCache.set(pid, `專案 ${pid.slice(0, 6)}`);
+        this.projectNameCache.set(pid, '');
         continue;
       }
       lookups += 1;
       try {
         const meta = await this.getConversationMetadata(convId);
         const wsName = meta?.ok && meta.primaryWorkspace ? basename(meta.primaryWorkspace) : '';
-        this.projectNameCache.set(pid, wsName || `專案 ${pid.slice(0, 6)}`);
+        this.projectNameCache.set(pid, wsName);
       } catch {
-        this.projectNameCache.set(pid, `專案 ${pid.slice(0, 6)}`);
+        this.projectNameCache.set(pid, '');
       }
     }
   }
@@ -90,7 +90,7 @@ export class AgyClient {
   async callConversationService(method, payload = {}) {
     const { lsAddress, csrfToken } = this.config;
     if (!lsAddress) {
-      return { status: -1, ok: false, body: { error: 'ANTIGRAVITY_LS_ADDRESS 未設定' } };
+      return { status: -1, ok: false, body: { error: 'ANTIGRAVITY_LS_ADDRESS is not set' } };
     }
     const url = `http://${lsAddress}/product.v1.ConversationService/${method}`;
     try {
@@ -323,11 +323,11 @@ export class AgyClient {
 
   /**
    * Matches the assistant reply corresponding to [MR-TURN:<turnId>] in transcript_full.jsonl (preferred) or transcript.jsonl.
-   * When runState === 'RUN_STATE_RUNNING', refuses to capture intermediate pre-tool PLANNER_RESPONSE lines and only reports ERROR_MESSAGE.
+   * Only captures a reply when runState === 'RUN_STATE_IDLE' or when a subsequent USER_INPUT / SYSTEM_MESSAGE boundary closed the turn.
    */
   findTurnReply(convId, turnId, baseLineCount = 0, runState = '') {
     const marker = `[MR-TURN:${turnId}]`;
-    const isRunning = runState === 'RUN_STATE_RUNNING';
+    const isConfirmedIdle = runState === 'RUN_STATE_IDLE';
 
     const findFrom = (lines) => {
       const startScan = Math.max(0, Number(baseLineCount || 0) - 2);
@@ -352,7 +352,8 @@ export class AgyClient {
             return {
               found: true,
               isError: true,
-              error: item.content || '目標對話回合回報錯誤',
+              errorCode: 'turn_error',
+              error: item.content || '',
             };
           }
           if (
@@ -372,7 +373,7 @@ export class AgyClient {
             };
           }
         }
-        if (lastDoneReply && (!isRunning || turnEndedByNextBoundary)) {
+        if (lastDoneReply && (isConfirmedIdle || turnEndedByNextBoundary)) {
           return lastDoneReply;
         }
       }
@@ -409,7 +410,8 @@ export class AgyClient {
             return {
               found: true,
               isError: true,
-              error: item.content || '目標對話回合回報錯誤',
+              errorCode: 'turn_error',
+              error: item.content || '',
             };
           }
           if (item?.type === 'PLANNER_RESPONSE' && item?.status === 'DONE' && typeof item?.content === 'string' && item.content.trim()) {

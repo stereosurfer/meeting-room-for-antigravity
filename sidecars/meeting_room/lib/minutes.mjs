@@ -8,10 +8,29 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { GUARDRAILS, normalizeLang } from './config.mjs';
+
+function resolvePathFollowSymlinks(targetPath) {
+  const abs = resolve(targetPath);
+  const tail = [];
+  let cursor = abs;
+  while (!existsSync(cursor)) {
+    const parent = dirname(cursor);
+    if (parent === cursor) break;
+    tail.unshift(relative(parent, cursor));
+    cursor = parent;
+  }
+  let realBase = cursor;
+  try {
+    realBase = realpathSync(cursor);
+  } catch {
+    realBase = cursor;
+  }
+  return tail.length > 0 ? join(realBase, ...tail) : realBase;
+}
 
 function cleanLines(val) {
   if (Array.isArray(val)) {
@@ -356,10 +375,29 @@ export class MinutesManager {
     const normLang = normalizeLang(lang);
     const isEn = normLang === 'en';
     const meeting = this.store.getMeeting(meetingId);
-    if (!meeting) return { ok: false, error: '找不到指定的會議室場次' };
+    if (!meeting) {
+      return {
+        ok: false,
+        errorCode: 'meeting_not_found',
+        error: isEn ? 'Meeting room not found' : '找不到指定的會議室場次',
+      };
+    }
+    if (meeting.status === 'closed') {
+      return {
+        ok: false,
+        errorCode: 'meeting_closed',
+        error: isEn ? 'This meeting room is already closed' : '此會議室已結束，無法產生紀要',
+      };
+    }
     const messages = this.store.listMessages(meetingId, { limit: 250 });
     if (messages.length === 0) {
-      return { ok: false, error: '本場次尚無發言紀錄，無法產生會議紀要' };
+      return {
+        ok: false,
+        errorCode: 'minutes_empty_history',
+        error: isEn
+          ? 'No messages in this meeting yet to generate minutes'
+          : '本場次尚無發言紀錄，無法產生會議紀要',
+      };
     }
 
     const draft = this.buildLocalDraft(meetingId, normLang);
@@ -398,7 +436,9 @@ export class MinutesManager {
         ok: true,
         minutes: saved,
         defaultDir,
-        fallbackReason: `無法建立 AI 統整對話，已改用本機整理：${createRes.error || createRes.httpStatus}`,
+        fallbackReason: isEn
+          ? `Could not create AI synthesizer chat, used local summary (${createRes.error || createRes.httpStatus})`
+          : `無法建立 AI 統整對話，已改用本機整理：${createRes.error || createRes.httpStatus}`,
       };
     }
 
@@ -449,27 +489,35 @@ export class MinutesManager {
       });
 
       if (!sendRes.ok) {
-        fallbackReason = sendRes.stderr || sendRes.stdout || 'AI 統整送訊失敗';
+        const errText = sendRes.stderr || sendRes.stdout || 'send_failed';
+        fallbackReason = isEn
+          ? `AI synthesis dispatch failed (${errText}), used local summary`
+          : `AI 統整送訊失敗：${errText}`;
       } else {
         const deadline = Date.now() + this.guardrails.MINUTES_AI_TIMEOUT_MS;
         while (Date.now() < deadline) {
           await new Promise((r) => setTimeout(r, this.guardrails.TURN_POLL_INTERVAL_MS));
           const st = await this.agyClient.getConversationState(tempConvId);
+          if (!st.ok || !st.runState || st.runState === 'UNKNOWN') continue;
           const reply = this.agyClient.findTurnReply(tempConvId, turnId, baseLines, st.runState);
           if (reply.found) {
             if (reply.isError) {
-              fallbackReason = reply.error || 'AI 統整回合錯誤';
+              fallbackReason = reply.error || (isEn ? 'AI synthesis turn error' : 'AI 統整回合錯誤');
             } else {
               aiResult = this._tryParseAiJson(reply.content);
               if (!aiResult) {
-                fallbackReason = `AI 回覆非有效四欄 JSON（len=${String(reply.content || '').length}），已自動降級本機統整`;
+                fallbackReason = isEn
+                  ? `AI returned non-JSON output (len=${String(reply.content || '').length}), fell back to local summary`
+                  : `AI 回覆非有效四欄 JSON（len=${String(reply.content || '').length}），已自動降級本機統整`;
               }
             }
             break;
           }
         }
         if (!aiResult && !fallbackReason) {
-          fallbackReason = 'AI 統整等候逾時，已自動降級本機統整';
+          fallbackReason = isEn
+            ? 'AI synthesis timed out, fell back to local summary'
+            : 'AI 統整等候逾時，已自動降級本機統整';
         }
       }
     } finally {
@@ -523,10 +571,32 @@ export class MinutesManager {
     const normLang = normalizeLang(lang);
     const isEn = normLang === 'en';
     const meeting = this.store.getMeeting(meetingId);
-    if (!meeting) return { ok: false, error: '找不到指定的會議室場次' };
+    if (!meeting) {
+      return {
+        ok: false,
+        errorCode: 'meeting_not_found',
+        error: isEn ? 'Meeting room not found' : '找不到指定的會議室場次',
+      };
+    }
+    if (meeting.status === 'closed') {
+      return {
+        ok: false,
+        errorCode: 'meeting_closed',
+        error: isEn ? 'This meeting room is already closed' : '此會議室已結束，無法儲存紀要',
+      };
+    }
 
     const seats = this.store.listSeats(meetingId);
     const existing = minutesId ? this.store.getMinutes(minutesId) : null;
+    if (existing && existing.meeting_id !== meetingId) {
+      return {
+        ok: false,
+        errorCode: 'minutes_room_mismatch',
+        error: isEn
+          ? 'This minutes draft belongs to a different meeting room'
+          : '此會議紀要草稿屬於另一個會議室，已拒絕跨場次覆寫',
+      };
+    }
     const cleanTitle = String(
       title || existing?.title || `${meeting.title} — ${isEn ? 'Minutes' : '會議紀要'}`,
     ).trim();
@@ -541,9 +611,18 @@ export class MinutesManager {
     const rawDir = String(targetDir || '').trim() || (await this.resolveDefaultMeetingsDir(meetingId));
     const resolvedDir = resolve(rawDir);
     const baseDir = resolve(this.allowedBaseDir || homedir());
-    const rel = relative(baseDir, resolvedDir);
-    if (rel.startsWith('..') || isAbsolute(rel)) {
-      return { ok: false, error: `拒絕寫入許可範圍以外的系統路徑：${resolvedDir}` };
+    const realBaseDir = resolvePathFollowSymlinks(baseDir);
+    const realTargetDir = resolvePathFollowSymlinks(resolvedDir);
+    const rel = relative(realBaseDir, realTargetDir);
+    if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+      return {
+        ok: false,
+        errorCode: 'minutes_path_outside_allowed',
+        params: { path: resolvedDir },
+        error: isEn
+          ? `Refused to write outside allowed directory: ${resolvedDir}`
+          : `拒絕寫入許可範圍以外的系統路徑：${resolvedDir}`,
+      };
     }
 
     mkdirSync(resolvedDir, { recursive: true });

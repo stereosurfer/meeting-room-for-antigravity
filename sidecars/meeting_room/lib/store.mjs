@@ -144,6 +144,20 @@ export class MeetingStore {
     if (!meetingCols.has('closed_at')) {
       this.db.exec('ALTER TABLE meetings ADD COLUMN closed_at INTEGER');
     }
+
+    const dispatchCols = new Set(this.db.prepare('PRAGMA table_info(pending_dispatches)').all().map((c) => c.name));
+    if (!dispatchCols.has('round_mode')) {
+      this.db.exec("ALTER TABLE pending_dispatches ADD COLUMN round_mode TEXT NOT NULL DEFAULT ''");
+    }
+    if (!dispatchCols.has('read_only')) {
+      this.db.exec('ALTER TABLE pending_dispatches ADD COLUMN read_only INTEGER NOT NULL DEFAULT 1');
+    }
+    if (!dispatchCols.has('reason_code')) {
+      this.db.exec("ALTER TABLE pending_dispatches ADD COLUMN reason_code TEXT NOT NULL DEFAULT ''");
+    }
+    if (!dispatchCols.has('reason_params_json')) {
+      this.db.exec("ALTER TABLE pending_dispatches ADD COLUMN reason_params_json TEXT NOT NULL DEFAULT '{}'");
+    }
   }
 
   close() {
@@ -187,7 +201,7 @@ export class MeetingStore {
 
   updateMeeting(meetingId, patch = {}) {
     const existing = this.getMeeting(meetingId);
-    if (!existing) return null;
+    if (!existing || existing.status === 'closed') return null;
     const validModes = new Set(['directed', 'blind', 'round_robin', 'cross_review']);
     const validViews = new Set(['timeline', 'compare', 'minutes']);
     const validStatuses = new Set(['idle', 'running', 'stopped', 'closed']);
@@ -275,6 +289,9 @@ export class MeetingStore {
   ) {
     const cleanConvId = String(convId || '').trim();
     if (!cleanConvId) throw new Error('convId is required');
+    const meeting = this.getMeeting(meetingId);
+    if (!meeting) throw new Error('meeting_not_found');
+    if (meeting.status === 'closed') throw new Error('meeting_closed');
     const current = this.listSeats(meetingId);
     const dup = current.find((s) => s.conv_id === cleanConvId);
     if (dup) return { seat: dup, alreadySeated: true };
@@ -335,14 +352,24 @@ export class MeetingStore {
     if (!existing) return null;
     const alias = typeof patch.alias === 'string' && patch.alias.trim() ? patch.alias.trim().slice(0, 48) : existing.alias;
     const autoWake = typeof patch.auto_wake === 'boolean' ? (patch.auto_wake ? 1 : 0) : existing.auto_wake ? 1 : 0;
-    const lastSeen = Number.isInteger(patch.last_seen_msg_seq) ? patch.last_seen_msg_seq : existing.last_seen_msg_seq;
     const preferredModel =
       typeof patch.preferred_model === 'string' ? patch.preferred_model.trim() : existing.preferred_model;
     const rolePrompt = typeof patch.role_prompt === 'string' ? patch.role_prompt : existing.role_prompt;
 
-    this.db
-      .prepare('UPDATE seats SET alias = ?, auto_wake = ?, preferred_model = ?, role_prompt = ?, last_seen_msg_seq = ? WHERE id = ?')
-      .run(alias, autoWake, preferredModel, rolePrompt, lastSeen, seatId);
+    if (Number.isInteger(patch.last_seen_msg_seq)) {
+      this.db
+        .prepare(
+          `UPDATE seats
+           SET alias = ?, auto_wake = ?, preferred_model = ?, role_prompt = ?,
+               last_seen_msg_seq = MAX(last_seen_msg_seq, ?)
+           WHERE id = ?`,
+        )
+        .run(alias, autoWake, preferredModel, rolePrompt, patch.last_seen_msg_seq, seatId);
+    } else {
+      this.db
+        .prepare('UPDATE seats SET alias = ?, auto_wake = ?, preferred_model = ?, role_prompt = ? WHERE id = ?')
+        .run(alias, autoWake, preferredModel, rolePrompt, seatId);
+    }
     this._touchMeeting(existing.meeting_id);
     return this.getSeat(seatId);
   }
@@ -470,12 +497,18 @@ export class MeetingStore {
   createDispatch(item) {
     const now = Date.now();
     const id = item.id || randomUUID();
+    const readOnlyVal = item.read_only === false || item.read_only === 0 ? 0 : 1;
+    const reasonParamsJson =
+      typeof item.reason_params_json === 'string'
+        ? item.reason_params_json
+        : JSON.stringify(item.reason_params && typeof item.reason_params === 'object' ? item.reason_params : {});
     this.db
       .prepare(
         `INSERT INTO pending_dispatches (
           id, meeting_id, round_id, turn_id, seat_id, conv_id, seat_label,
-          prompt, hop, status, reason, send_mode, base_line_count, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          prompt, hop, status, reason, send_mode, base_line_count,
+          round_mode, read_only, reason_code, reason_params_json, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -491,6 +524,10 @@ export class MeetingStore {
         item.reason || '',
         item.send_mode || '',
         Number(item.base_line_count || 0),
+        String(item.round_mode || ''),
+        readOnlyVal,
+        String(item.reason_code || ''),
+        reasonParamsJson,
         now,
         now,
       );
@@ -510,15 +547,43 @@ export class MeetingStore {
     const prompt = patch.prompt !== undefined ? patch.prompt : existing.prompt;
     const baseLineCount =
       patch.base_line_count !== undefined ? Number(patch.base_line_count) : existing.base_line_count;
+    const roundMode = patch.round_mode !== undefined ? String(patch.round_mode || '') : existing.round_mode || '';
+    const readOnlyVal =
+      patch.read_only !== undefined
+        ? patch.read_only === false || patch.read_only === 0
+          ? 0
+          : 1
+        : existing.read_only ?? 1;
+    const reasonCode =
+      patch.reason_code !== undefined ? String(patch.reason_code || '') : existing.reason_code || '';
+    const reasonParamsJson =
+      patch.reason_params !== undefined
+        ? JSON.stringify(patch.reason_params && typeof patch.reason_params === 'object' ? patch.reason_params : {})
+        : patch.reason_params_json !== undefined
+          ? String(patch.reason_params_json || '{}')
+          : existing.reason_params_json || '{}';
     const now = Date.now();
 
     this.db
       .prepare(
         `UPDATE pending_dispatches
-         SET status = ?, reason = ?, send_mode = ?, prompt = ?, base_line_count = ?, updated_at = ?
+         SET status = ?, reason = ?, send_mode = ?, prompt = ?, base_line_count = ?,
+             round_mode = ?, read_only = ?, reason_code = ?, reason_params_json = ?, updated_at = ?
          WHERE id = ?`,
       )
-      .run(status, reason, sendMode, prompt, baseLineCount, now, dispatchId);
+      .run(
+        status,
+        reason,
+        sendMode,
+        prompt,
+        baseLineCount,
+        roundMode,
+        readOnlyVal,
+        reasonCode,
+        reasonParamsJson,
+        now,
+        dispatchId,
+      );
     this._touchMeeting(existing.meeting_id);
     return this.getDispatch(dispatchId);
   }
@@ -552,7 +617,7 @@ export class MeetingStore {
     return rows.filter((r) => ACTIVE_DISPATCH_STATUSES.has(r.status));
   }
 
-  stopAllDispatches(meetingId, reason = '使用者點擊急停') {
+  stopAllDispatches(meetingId, reason = '使用者點擊急停', reasonCode = 'user_stop') {
     const active = this.listActiveDispatches(meetingId);
     const now = Date.now();
     this.db.exec('BEGIN');
@@ -560,17 +625,52 @@ export class MeetingStore {
       this.db
         .prepare(
           `UPDATE pending_dispatches
-           SET status = 'stopped', reason = ?, updated_at = ?
+           SET status = 'stopped', reason = ?, reason_code = ?, reason_params_json = '{}', updated_at = ?
            WHERE meeting_id = ? AND status IN ('queued_busy', 'queued_waiting', 'sending', 'waiting_reply')`,
         )
-        .run(reason, now, meetingId);
-      this.db.prepare("UPDATE meetings SET status = 'stopped', updated_at = ? WHERE id = ?").run(now, meetingId);
+        .run(reason, String(reasonCode || 'user_stop'), now, meetingId);
+      this.db
+        .prepare("UPDATE meetings SET status = 'stopped', updated_at = ? WHERE id = ? AND status != 'closed'")
+        .run(now, meetingId);
       this.db.exec('COMMIT');
     } catch (err) {
       this.db.exec('ROLLBACK');
       throw err;
     }
     return active;
+  }
+
+  recoverOrphanedDispatches({
+    reason = 'Sidecar 重啟，已重置中斷的排程任務',
+    reasonCode = 'sidecar_restarted',
+  } = {}) {
+    const active = this.listAllActiveDispatches();
+    const runningMeetings = this.db.prepare("SELECT id FROM meetings WHERE status = 'running'").all();
+    if (active.length === 0 && runningMeetings.length === 0) {
+      return { recoveredDispatches: 0, resetMeetings: 0 };
+    }
+    const now = Date.now();
+    this.db.exec('BEGIN');
+    try {
+      const dispRes = this.db
+        .prepare(
+          `UPDATE pending_dispatches
+           SET status = 'stopped', reason = ?, reason_code = ?, reason_params_json = '{}', updated_at = ?
+           WHERE status IN ('queued_busy', 'queued_waiting', 'sending', 'waiting_reply')`,
+        )
+        .run(reason, String(reasonCode || 'sidecar_restarted'), now);
+      const mtgRes = this.db
+        .prepare("UPDATE meetings SET status = 'idle', updated_at = ? WHERE status = 'running'")
+        .run(now);
+      this.db.exec('COMMIT');
+      return {
+        recoveredDispatches: Number(dispRes.changes || 0),
+        resetMeetings: Number(mtgRes.changes || 0),
+      };
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
   }
 
   countRecentDispatchesForSeat(seatId, windowMs = 3_600_000) {
@@ -700,6 +800,9 @@ export class MeetingStore {
   saveMinutes(entry) {
     const now = Date.now();
     const existing = entry.id ? this.getMinutes(entry.id) : null;
+    if (existing && existing.meeting_id !== entry.meeting_id) {
+      throw new Error('minutes_room_mismatch');
+    }
     const id = existing ? existing.id : entry.id || randomUUID();
     const createdAt = existing ? existing.created_at : entry.created_at || now;
 

@@ -9,11 +9,14 @@
 const params = new URLSearchParams(location.search);
 const isSidebarView = params.get('view') === 'sidebar';
 const I18N = window.MR_I18N;
+let sessionToken = document.querySelector('meta[name="mr-session-token"]')?.getAttribute('content') || '';
 
 const uiState = {
   lang: I18N ? I18N.detectInitialLang() : 'zh-Hant',
   meetingId: '',
   etag: '',
+  fetchSeq: 0,
+  sending: false,
   meetings: [],
   activeMeeting: null,
   seats: [],
@@ -38,8 +41,9 @@ const uiState = {
   selectedSeatIds: new Set(),
   editingSeatId: '',
   stopNotice: null,
-  poolCollapsed: false,
+  poolCollapsed: typeof window !== 'undefined' && window.innerWidth <= 560,
   relayTurns: 5,
+  lastPoolRenderKey: '',
   lastSeatRenderKey: '',
   lastDispatchRenderKey: '',
   lastMeetingsSelectKey: '',
@@ -114,18 +118,118 @@ function showToast(msg) {
   showToast._t = setTimeout(() => el.classList.add('hidden'), 2600);
 }
 
-async function apiGet(path) {
-  const res = await fetch(path, { cache: 'no-store' });
-  return await res.json();
+function getEffectiveViewMode() {
+  return uiState.advancedOpen ? uiState.activeMeeting?.view_mode || 'timeline' : 'timeline';
 }
 
-async function apiPost(path, body = {}) {
-  const res = await fetch(path, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  return await res.json();
+function resetRoomScopedState() {
+  uiState.etag = '';
+  uiState.stopNotice = null;
+  uiState.minutesDraft = null;
+  uiState.minutesDirty = false;
+  uiState.forceMinutesRender = true;
+  uiState.defaultMinutesDir = '';
+  uiState.selectedWritebackSeatId = '';
+  uiState.writebackInstruction = '';
+  uiState.selectedSeatIds.clear();
+  uiState.editingSeatId = '';
+  uiState.lastPoolRenderKey = '';
+  uiState.lastSeatRenderKey = '';
+  uiState.lastDispatchRenderKey = '';
+  uiState.lastStageRenderKey = '';
+  uiState.lastStageMsgSeq = 0;
+  uiState.hasUnreadBelow = false;
+  uiState.forceScrollBottom = true;
+}
+
+function formatApiError(res, fallbackKey = 'toastStartFailed') {
+  if (res?.errorCode) {
+    const key = `err_${res.errorCode}`;
+    const translated = tr(key, res.params || {});
+    if (translated !== key) return translated;
+  }
+  return res?.error || tr(fallbackKey);
+}
+
+function formatDispatchReason(d) {
+  if (d?.reason_code) {
+    let parsedParams = {};
+    if (typeof d.reason_params_json === 'string' && d.reason_params_json) {
+      try {
+        parsedParams = JSON.parse(d.reason_params_json);
+      } catch {
+        parsedParams = {};
+      }
+    }
+    const key = `reason_${d.reason_code}`;
+    const translated = tr(key, parsedParams);
+    if (translated !== key) return translated;
+  }
+  if (uiState.lang === 'en' && !['stopped', 'error'].includes(d?.status)) {
+    return dispatchLabel(d?.status);
+  }
+  return d?.reason || dispatchLabel(d?.status);
+}
+
+async function parseJsonSafe(res) {
+  const text = await res.text();
+  try {
+    return JSON.parse(text);
+  } catch {
+    return { ok: false, error: text || `HTTP ${res.status}` };
+  }
+}
+
+async function refreshSessionToken() {
+  try {
+    const res = await fetch('/', { cache: 'no-store' });
+    const html = await res.text();
+    const match = html.match(/name="mr-session-token"\s+content="([^"]+)"/i);
+    if (match && match[1]) {
+      sessionToken = match[1];
+      return true;
+    }
+  } catch {
+    // ignore refresh error
+  }
+  return false;
+}
+
+async function apiGet(path) {
+  try {
+    const res = await fetch(path, { cache: 'no-store' });
+    return await parseJsonSafe(res);
+  } catch (err) {
+    return { ok: false, error: String(err?.message || err) };
+  }
+}
+
+async function apiPost(path, body = {}, _retried = false) {
+  try {
+    const payload = { ...body, lang: body?.lang || uiState.lang };
+    if (sessionToken) payload._mrToken = sessionToken;
+    const headers = {
+      'Content-Type': 'application/json',
+      'X-MR-Client': '1',
+    };
+    if (sessionToken) headers['X-MR-Token'] = sessionToken;
+
+    const res = await fetch(path, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    });
+    const data = await parseJsonSafe(res);
+    if (res.status === 403 && data?.errorCode === 'csrf_rejected' && !_retried) {
+      const refreshed = await refreshSessionToken();
+      if (refreshed) {
+        return await apiPost(path, body, true);
+      }
+    }
+    return data;
+  } catch (err) {
+    return { ok: false, error: String(err?.message || err) };
+  }
 }
 
 function jumpToConversation(convId) {
@@ -145,6 +249,7 @@ function formatTokens(n) {
 function statusLabel(status) {
   if (status === 'running') return tr('statusRunning');
   if (status === 'stopped') return tr('statusStopped');
+  if (status === 'closed') return tr('statusClosed');
   return tr('statusIdle');
 }
 
@@ -163,18 +268,24 @@ function dispatchLabel(status) {
 
 /* ── Polling & State Sync ────────────────────────────────────────── */
 async function fetchState({ includeConversations = false, force = false } = {}) {
+  const seq = ++uiState.fetchSeq;
   try {
     const qs = new URLSearchParams();
     if (uiState.meetingId) qs.set('meetingId', uiState.meetingId);
     if (uiState.etag && !force && !includeConversations) qs.set('etag', uiState.etag);
     if (includeConversations) qs.set('includeConversations', '1');
+    qs.set('lang', uiState.lang);
 
     const data = await apiGet(`/api/state?${qs.toString()}`);
-    if (!data?.ok) return;
+    if (seq !== uiState.fetchSeq || !data?.ok) return;
 
     if (data.unchanged && !includeConversations) {
-      scheduleNextPoll();
       return;
+    }
+
+    const prevMeetingId = uiState.meetingId;
+    if (data.activeMeeting && prevMeetingId && data.activeMeeting.id !== prevMeetingId) {
+      resetRoomScopedState();
     }
 
     uiState.etag = data.etag || '';
@@ -212,7 +323,9 @@ async function fetchState({ includeConversations = false, force = false } = {}) 
   } catch {
     // quiet retry on next poll
   } finally {
-    scheduleNextPoll();
+    if (seq === uiState.fetchSeq) {
+      scheduleNextPoll();
+    }
   }
 }
 
@@ -410,7 +523,8 @@ function renderPool() {
   const projectMap = new Map();
   for (const c of uiState.conversations) {
     const key = c.projectId || '__none__';
-    const label = c.projectName || (c.projectId ? `Project ${c.projectId.slice(0, 6)}` : tr('unassignedProject'));
+    const label =
+      c.projectName || (c.projectId ? tr('projectFallback', { id: c.projectId.slice(0, 6) }) : tr('unassignedProject'));
     const prev = projectMap.get(key) || { id: key, name: label, count: 0 };
     prev.count += 1;
     projectMap.set(key, prev);
@@ -445,8 +559,6 @@ function renderPool() {
     projSelect.value = uiState.poolProjectFilter;
   }
 
-  const listEl = document.getElementById('pool-list');
-  listEl.innerHTML = '';
   const seatedConvIds = new Set(uiState.seats.map((s) => s.conv_id));
   const query = uiState.poolSearch.trim().toLowerCase();
 
@@ -463,6 +575,27 @@ function renderPool() {
     }
     return true;
   });
+
+  const poolKey = JSON.stringify({
+    lang: uiState.lang,
+    advancedOpen: uiState.advancedOpen,
+    poolCollapsed: uiState.poolCollapsed,
+    items: filtered.map((c) => [
+      c.id,
+      c.title || '',
+      c.runState || '',
+      seatedConvIds.has(c.id),
+      c.contextHealth?.contextTokens || 0,
+      c.projectName || '',
+    ]),
+  });
+  if (poolKey === uiState.lastPoolRenderKey) {
+    return;
+  }
+  uiState.lastPoolRenderKey = poolKey;
+
+  const listEl = document.getElementById('pool-list');
+  listEl.innerHTML = '';
 
   if (filtered.length === 0) {
     const empty = document.createElement('div');
@@ -611,6 +744,7 @@ function renderSeatStrip() {
   const seatRenderKey = JSON.stringify({
     lang: uiState.lang,
     advancedOpen: uiState.advancedOpen,
+    poolCollapsed: uiState.poolCollapsed,
     editingSeatId: uiState.editingSeatId,
     seats: uiState.seats.map((seat) => {
       const conv = convMap.get(seat.conv_id);
@@ -639,8 +773,24 @@ function renderSeatStrip() {
   strip.innerHTML = '';
   if (uiState.seats.length === 0) {
     const empty = document.createElement('div');
-    empty.className = 'seat-empty';
-    empty.textContent = tr('seatsEmpty');
+    empty.className = 'seat-empty seat-empty-row';
+    const msg = document.createElement('span');
+    msg.textContent = uiState.poolCollapsed ? tr('quickSeatsEmptyCollapsed') : tr('seatsEmpty');
+    empty.appendChild(msg);
+    if (uiState.poolCollapsed) {
+      const openPoolBtn = document.createElement('button');
+      openPoolBtn.type = 'button';
+      openPoolBtn.className = 'mr-btn mr-btn-sm mr-btn-primary';
+      openPoolBtn.textContent = tr('quickAddChatsBtn');
+      openPoolBtn.addEventListener('click', () => {
+        uiState.poolCollapsed = false;
+        uiState.lastPoolRenderKey = '';
+        uiState.lastSeatRenderKey = '';
+        renderPool();
+        renderSeatStrip();
+      });
+      empty.appendChild(openPoolBtn);
+    }
     strip.appendChild(empty);
     return;
   }
@@ -681,7 +831,8 @@ function renderSeatStrip() {
       rmBtn.textContent = '×';
       rmBtn.title = tr('removeSeatTitle');
       rmBtn.addEventListener('click', async () => {
-        await apiPost('/api/seats/remove', { seatId: seat.id });
+        const res = await apiPost('/api/seats/remove', { seatId: seat.id });
+        if (!res.ok) showToast(formatApiError(res, 'toastAddSeatFailed'));
         await fetchState({ force: true });
       });
       chip.appendChild(rmBtn);
@@ -711,7 +862,10 @@ function renderSeatStrip() {
       const inp = document.createElement('input');
       inp.className = 'mr-input seat-alias-input';
       inp.value = seat.alias;
+      let committed = false;
       const commit = async () => {
+        if (committed) return;
+        committed = true;
         const nextAlias = inp.value.trim();
         uiState.editingSeatId = '';
         if (nextAlias && nextAlias !== seat.alias) {
@@ -722,6 +876,7 @@ function renderSeatStrip() {
       inp.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') commit();
         if (e.key === 'Escape') {
+          committed = true;
           uiState.editingSeatId = '';
           renderSeatStrip();
         }
@@ -755,7 +910,8 @@ function renderSeatStrip() {
     rmBtn.textContent = '×';
     rmBtn.title = tr('removeSeatTitle');
     rmBtn.addEventListener('click', async () => {
-      await apiPost('/api/seats/remove', { seatId: seat.id });
+      const res = await apiPost('/api/seats/remove', { seatId: seat.id });
+      if (!res.ok) showToast(formatApiError(res, 'toastAddSeatFailed'));
       await fetchState({ force: true });
     });
 
@@ -788,7 +944,8 @@ function renderSeatStrip() {
     wakeBtn.textContent = seat.auto_wake ? tr('autoWakeOn') : tr('autoWakeOff');
     wakeBtn.title = tr('autoWakeTitle');
     wakeBtn.addEventListener('click', async () => {
-      await apiPost('/api/seats/update', { seatId: seat.id, auto_wake: !seat.auto_wake });
+      const res = await apiPost('/api/seats/update', { seatId: seat.id, auto_wake: !seat.auto_wake });
+      if (!res.ok) showToast(formatApiError(res, 'toastStartFailed'));
       await fetchState({ force: true });
     });
 
@@ -817,17 +974,22 @@ function renderDispatchStrip() {
   const latestRoundId = uiState.dispatches.length > 0 ? uiState.dispatches[uiState.dispatches.length - 1].round_id : '';
   const policyStopped =
     uiState.activeMeeting?.status !== 'stopped' && latestRoundId
-      ? uiState.dispatches.filter(
-          (d) =>
-            d.round_id === latestRoundId &&
-            ((d.status === 'stopped' && !String(d.reason || '').includes('停止本輪')) || d.status === 'error'),
-        )
+      ? uiState.dispatches.filter((d) => {
+          if (d.round_id !== latestRoundId) return false;
+          if (d.status === 'error') return true;
+          if (d.status !== 'stopped') return false;
+          const isUserStopped =
+            d.reason_code === 'user_stop' ||
+            d.reason_code === 'user_cancel' ||
+            String(d.reason || '').includes('停止本輪');
+          return !isUserStopped;
+        })
       : [];
   const visible = active.length > 0 ? active : policyStopped;
 
   const dispatchKey = JSON.stringify({
     lang: uiState.lang,
-    items: visible.map((d) => [d.id, d.status, d.reason, d.conv_id]),
+    items: visible.map((d) => [d.id, d.status, d.reason_code, d.reason_params_json, d.reason, d.conv_id]),
   });
   if (dispatchKey === uiState.lastDispatchRenderKey) {
     return;
@@ -848,10 +1010,7 @@ function renderDispatchStrip() {
     row.className = 'dispatch-row';
 
     const label = document.createElement('span');
-    const detail =
-      uiState.lang === 'en' && !['stopped', 'error'].includes(d.status)
-        ? dispatchLabel(d.status)
-        : d.reason || dispatchLabel(d.status);
+    const detail = formatDispatchReason(d);
     label.textContent = tr('dispatchLine', { label: d.seat_label, reason: detail });
     row.appendChild(label);
 
@@ -865,7 +1024,11 @@ function renderDispatchStrip() {
       forceBtn.textContent = d.status === 'stopped' ? tr('wakeNowBtn') : tr('forceSendBtn');
       forceBtn.addEventListener('click', async () => {
         forceBtn.disabled = true;
-        await apiPost('/api/dispatches/force-send', { dispatchId: d.id });
+        const res = await apiPost('/api/dispatches/force-send', { dispatchId: d.id });
+        if (!res.ok) {
+          forceBtn.disabled = false;
+          showToast(formatApiError(res, 'toastStartFailed'));
+        }
         await fetchState({ force: true });
       });
       actions.appendChild(forceBtn);
@@ -876,7 +1039,8 @@ function renderDispatchStrip() {
         cancelBtn.type = 'button';
         cancelBtn.textContent = tr('cancelBtn');
         cancelBtn.addEventListener('click', async () => {
-          await apiPost('/api/dispatches/cancel', { dispatchId: d.id });
+          const res = await apiPost('/api/dispatches/cancel', { dispatchId: d.id });
+          if (!res.ok) showToast(formatApiError(res, 'toastStartFailed'));
           await fetchState({ force: true });
         });
         actions.appendChild(cancelBtn);
@@ -896,11 +1060,12 @@ function renderDispatchStrip() {
 }
 
 function renderStageBar() {
-  const mode = uiState.activeMeeting?.mode || 'directed';
-  const viewMode = uiState.activeMeeting?.view_mode || 'timeline';
+  const isQuickMode = !uiState.advancedOpen;
+  const mode = isQuickMode ? 'round_robin' : uiState.activeMeeting?.mode || 'directed';
+  const viewMode = getEffectiveViewMode();
 
   for (const btn of document.querySelectorAll('[data-mode]')) {
-    btn.classList.toggle('is-active', btn.dataset.mode === mode);
+    btn.classList.toggle('is-active', btn.dataset.mode === (uiState.activeMeeting?.mode || 'directed'));
   }
   for (const btn of document.querySelectorAll('[data-view]')) {
     btn.classList.toggle('is-active', btn.dataset.view === viewMode);
@@ -909,21 +1074,39 @@ function renderStageBar() {
   const exchangeBtn = document.getElementById('exchange-replies-btn');
   if (exchangeBtn) {
     const hasSeatReply = uiState.messages.some((m) => m.sender_kind === 'seat' && String(m.content || '').trim());
+    const rounds = uiState.relayTurns || 1;
+    exchangeBtn.textContent = rounds > 1 ? tr('exchangeRepliesBtnCount', { n: rounds }) : tr('exchangeRepliesBtn');
     exchangeBtn.disabled = uiState.seats.length < 2 || !hasSeatReply || hasActiveDispatches();
   }
 
   const hint = document.getElementById('composer-hint');
-  if (mode === 'directed') {
-    hint.textContent =
-      uiState.selectedSeatIds.size > 0
-        ? tr('hintDirectedSelected', { count: uiState.selectedSeatIds.size })
-        : tr('hintDirectedDefault');
-  } else if (mode === 'blind') {
-    hint.textContent = tr('hintBlind', { count: uiState.seats.length });
-  } else if (mode === 'cross_review') {
-    hint.textContent = tr('hintCrossReview');
-  } else {
-    hint.textContent = tr('hintRoundRobin', { count: uiState.seats.length, turns: uiState.relayTurns || 1 });
+  if (hint) {
+    if (mode === 'directed') {
+      hint.textContent =
+        uiState.selectedSeatIds.size > 0
+          ? tr('hintDirectedSelected', { count: uiState.selectedSeatIds.size })
+          : tr('hintDirectedDefault');
+    } else if (mode === 'blind') {
+      hint.textContent = tr('hintBlind', { count: uiState.seats.length });
+    } else if (mode === 'cross_review') {
+      hint.textContent = tr('hintCrossReview');
+    } else {
+      hint.textContent = tr('hintRoundRobin', { count: uiState.seats.length, turns: uiState.relayTurns || 5 });
+    }
+  }
+
+  const warnEl = document.getElementById('turns-warn-hint');
+  if (warnEl) {
+    const turns = uiState.relayTurns || 5;
+    if (mode === 'round_robin' && uiState.seats.length === 1) {
+      warnEl.textContent = tr('turnsSingleSeatHint');
+      warnEl.classList.remove('hidden');
+    } else if (mode === 'round_robin' && uiState.seats.length > turns) {
+      warnEl.textContent = tr('turnsSkipSeatsHint', { turns, count: uiState.seats.length });
+      warnEl.classList.remove('hidden');
+    } else {
+      warnEl.classList.add('hidden');
+    }
   }
 }
 
@@ -941,11 +1124,8 @@ function scrollStageToBottom(el, smooth = false) {
 
 function renderJumpLatestButton(container) {
   const existing = container.querySelector('#jump-latest-btn');
-  if (
-    !uiState.hasUnreadBelow ||
-    uiState.activeMeeting?.view_mode === 'compare' ||
-    uiState.activeMeeting?.view_mode === 'minutes'
-  ) {
+  const viewMode = getEffectiveViewMode();
+  if (!uiState.hasUnreadBelow || viewMode === 'compare' || viewMode === 'minutes') {
     if (existing) existing.remove();
     return;
   }
@@ -968,13 +1148,15 @@ function renderJumpLatestButton(container) {
 
 function renderStageBody() {
   const body = document.getElementById('stage-body');
-  const viewMode = uiState.activeMeeting?.view_mode || 'timeline';
+  const viewMode = getEffectiveViewMode();
 
   if (viewMode === 'minutes') {
     uiState.lastStageRenderKey = '';
+    uiState.lastStageMeetingId = uiState.meetingId;
     uiState.lastStageViewMode = 'minutes';
     uiState.hasUnreadBelow = false;
-    if (body.querySelector('.mr-minutes-wrap') && !uiState.forceMinutesRender) {
+    const existingWrap = body.querySelector('.mr-minutes-wrap');
+    if (existingWrap && existingWrap.dataset.meetingId === uiState.meetingId && !uiState.forceMinutesRender) {
       return;
     }
     uiState.forceMinutesRender = false;
@@ -1058,6 +1240,7 @@ function renderMinutesView(container) {
   container.innerHTML = '';
   const wrap = document.createElement('div');
   wrap.className = 'mr-minutes-wrap';
+  wrap.dataset.meetingId = uiState.meetingId;
 
   const toolbar = document.createElement('div');
   toolbar.className = 'mr-minutes-toolbar';
@@ -1070,7 +1253,8 @@ function renderMinutesView(container) {
   backBtn.type = 'button';
   backBtn.textContent = tr('backToTimelineBtn');
   backBtn.addEventListener('click', async () => {
-    await apiPost('/api/meetings/update', { meetingId: uiState.meetingId, view_mode: 'timeline' });
+    const res = await apiPost('/api/meetings/update', { meetingId: uiState.meetingId, view_mode: 'timeline' });
+    if (!res.ok) showToast(formatApiError(res, 'toastStartFailed'));
     await fetchState({ force: true });
   });
 
@@ -1102,8 +1286,10 @@ function renderMinutesView(container) {
   dirInput.addEventListener('input', (ev) => {
     uiState.defaultMinutesDir = ev.target.value;
   });
-  if (!uiState.defaultMinutesDir) {
-    apiPost('/api/minutes/default-dir', { meetingId: uiState.meetingId }).then((res) => {
+  if (!uiState.defaultMinutesDir && uiState.meetingId) {
+    const reqMeetingId = uiState.meetingId;
+    apiPost('/api/minutes/default-dir', { meetingId: reqMeetingId }).then((res) => {
+      if (uiState.meetingId !== reqMeetingId) return;
       if (res?.ok && res.defaultDir && !uiState.defaultMinutesDir) {
         uiState.defaultMinutesDir = res.defaultDir;
         const inp = document.getElementById('minutes-dir-input');
@@ -1376,7 +1562,7 @@ async function addConversationToSeat(conv, insertAtIndex = null) {
     insertAtIndex,
   });
   if (!res.ok) {
-    showToast(res.error || tr('toastAddSeatFailed'));
+    showToast(formatApiError(res, 'toastAddSeatFailed'));
     return;
   }
   if (res.alreadySeated) {
@@ -1394,6 +1580,11 @@ async function reorderSeats(orderedSeatIds) {
 }
 
 async function handleStartRound() {
+  if (uiState.sending) return;
+  if (hasActiveDispatches()) {
+    showToast(tr('err_round_already_running'));
+    return;
+  }
   const input = document.getElementById('agenda-input');
   const prompt = input.value.trim();
   if (!prompt) {
@@ -1404,6 +1595,7 @@ async function handleStartRound() {
   const isQuickMode = !uiState.advancedOpen;
   const readOnly = isQuickMode ? true : document.getElementById('readonly-guard-check').checked;
   const mode = isQuickMode ? 'round_robin' : uiState.activeMeeting?.mode || 'round_robin';
+  uiState.sending = true;
   sendBtn.disabled = true;
   try {
     const res = await apiPost('/api/rounds/start', {
@@ -1414,9 +1606,10 @@ async function handleStartRound() {
       readOnly,
       lang: uiState.lang,
       turns: mode === 'round_robin' ? uiState.relayTurns || 5 : undefined,
+      persistMode: !isQuickMode,
     });
     if (!res.ok) {
-      showToast(res.error || tr('toastStartFailed'));
+      showToast(formatApiError(res, 'toastStartFailed'));
       return;
     }
     input.value = '';
@@ -1424,15 +1617,21 @@ async function handleStartRound() {
     uiState.forceScrollBottom = true;
     await fetchState({ includeConversations: true, force: true });
   } finally {
+    uiState.sending = false;
     sendBtn.disabled = false;
   }
 }
 
 async function handleExchangeReplies() {
+  if (uiState.sending || hasActiveDispatches()) {
+    showToast(tr('err_round_already_running'));
+    return;
+  }
   const btn = document.getElementById('exchange-replies-btn');
   const agendaInput = document.getElementById('agenda-input');
   const prompt = (agendaInput?.value || '').trim();
   const readOnly = document.getElementById('readonly-guard-check').checked;
+  uiState.sending = true;
   if (btn) btn.disabled = true;
   try {
     const res = await apiPost('/api/rounds/exchange', {
@@ -1444,7 +1643,7 @@ async function handleExchangeReplies() {
       rounds: uiState.relayTurns || 1,
     });
     if (!res.ok) {
-      showToast(res.error || tr('toastExchangeFailed'));
+      showToast(formatApiError(res, 'toastExchangeFailed'));
       return;
     }
     if (prompt && agendaInput) agendaInput.value = '';
@@ -1453,6 +1652,7 @@ async function handleExchangeReplies() {
     await fetchState({ includeConversations: true, force: true });
     showToast(tr('toastExchangeSent'));
   } finally {
+    uiState.sending = false;
     renderStageBar();
   }
 }
@@ -1499,24 +1699,21 @@ async function handleCloseMeeting(action = 'archive') {
       lang: uiState.lang,
     });
     if (!res.ok) {
-      showToast(res.error || tr('toastMeetingCloseFailed'));
+      showToast(formatApiError(res, 'toastMeetingCloseFailed'));
+      await fetchState({ includeConversations: true, force: true });
       return;
     }
     document.getElementById('end-meeting-dialog').close();
     uiState.meetingId = res.nextMeetingId || '';
-    uiState.etag = '';
-    uiState.stopNotice = null;
-    uiState.minutesDraft = null;
-    uiState.minutesDirty = false;
-    uiState.defaultMinutesDir = '';
-    uiState.writebackInstruction = '';
-    uiState.selectedSeatIds.clear();
-    uiState.lastSeatRenderKey = '';
-    uiState.lastDispatchRenderKey = '';
-    uiState.lastMeetingsSelectKey = '';
-    uiState.lastStageRenderKey = '';
-    uiState.hasUnreadBelow = false;
-    showToast(action === 'delete' ? tr('toastMeetingDeleted') : tr('toastMeetingArchived'));
+    resetRoomScopedState();
+    const delCnt = res.cleanupResult?.deleted?.length || 0;
+    const failCnt = res.cleanupResult?.failed?.length || 0;
+    const blkCnt = res.cleanupResult?.blocked?.length || 0;
+    if (action === 'archive' && (failCnt > 0 || blkCnt > 0)) {
+      showToast(tr('toastMeetingArchivedPartial', { deleted: delCnt, failed: failCnt, blocked: blkCnt }));
+    } else {
+      showToast(action === 'delete' ? tr('toastMeetingDeleted') : tr('toastMeetingArchived'));
+    }
     await fetchState({ includeConversations: true, force: true });
   } finally {
     if (archiveBtn) archiveBtn.disabled = false;
@@ -1592,7 +1789,7 @@ async function handleSpawnGoldfish(mode = 'single') {
           };
     const res = await apiPost('/api/goldfish/spawn', payload);
     if (!res.ok) {
-      showToast(res.error || tr('toastGoldfishFailed'));
+      showToast(formatApiError(res, 'toastGoldfishFailed'));
       return;
     }
     document.getElementById('gf-alias-input').value = '';
@@ -1623,7 +1820,7 @@ async function handleCrossReview() {
       lang: uiState.lang,
     });
     if (!res.ok) {
-      showToast(res.error || tr('toastCrossReviewFailed'));
+      showToast(formatApiError(res, 'toastCrossReviewFailed'));
       return;
     }
     if (focusPrompt) document.getElementById('agenda-input').value = '';
@@ -1646,7 +1843,7 @@ async function handleGenerateMinutes(useAi, triggerBtn) {
       lang: uiState.lang,
     });
     if (!res.ok) {
-      showToast(res.error || tr('toastMinutesFailed'));
+      showToast(formatApiError(res, 'toastMinutesFailed'));
       return;
     }
     uiState.minutesDraft = res.minutes;
@@ -1685,7 +1882,7 @@ async function handleSaveMinutesToFile(triggerBtn) {
       lang: uiState.lang,
     });
     if (!res.ok) {
-      showToast(res.error || tr('toastSaveFailed'));
+      showToast(formatApiError(res, 'toastSaveFailed'));
       return;
     }
     uiState.minutesDraft = res.minutes;
@@ -1745,7 +1942,7 @@ async function handleConfirmWriteback() {
       lang: uiState.lang,
     });
     if (!res.ok) {
-      showToast(res.error || tr('toastWbFailed'));
+      showToast(formatApiError(res, 'toastWbFailed'));
       return;
     }
     document.getElementById('writeback-dialog').close();
@@ -1784,7 +1981,11 @@ function openCleanupDialog() {
         confirmBtn.disabled = !anyChecked;
       });
       const txt = document.createElement('span');
-      txt.textContent = `${g.alias}（${g.model || 'pro'} · ${g.conv_id.slice(0, 8)}）`;
+      txt.textContent = tr('cleanupRowLabel', {
+        alias: g.alias,
+        model: g.model || 'pro',
+        id: g.conv_id.slice(0, 8),
+      });
       left.appendChild(cb);
       left.appendChild(txt);
 
@@ -1821,11 +2022,14 @@ async function handleConfirmCleanup() {
     });
     document.getElementById('cleanup-dialog').close();
     const delCount = res.deleted?.length || 0;
+    const failCount = res.failed?.length || 0;
     const blkCount = res.blocked?.length || 0;
     showToast(
-      blkCount > 0
-        ? tr('toastCleanupBlocked', { deleted: delCount, blocked: blkCount })
-        : tr('toastCleanupDone', { deleted: delCount }),
+      failCount > 0
+        ? tr('toastCleanupPartial', { deleted: delCount, failed: failCount, blocked: blkCount })
+        : blkCount > 0
+          ? tr('toastCleanupBlocked', { deleted: delCount, blocked: blkCount })
+          : tr('toastCleanupDone', { deleted: delCount }),
     );
     await fetchState({ includeConversations: true, force: true });
   } finally {
@@ -1843,12 +2047,12 @@ function bindEvents() {
   document.getElementById('lang-toggle-btn').addEventListener('click', () => {
     const next = uiState.lang === 'en' ? 'zh-Hant' : 'en';
     uiState.lang = I18N ? I18N.saveLang(next) : next;
+    uiState.lastPoolRenderKey = '';
     uiState.lastSeatRenderKey = '';
     uiState.lastDispatchRenderKey = '';
     uiState.lastMeetingsSelectKey = '';
     uiState.lastProjectFilterKey = '';
     uiState.lastStageRenderKey = '';
-    uiState.hasUnreadBelow = false;
     uiState.forceMinutesRender = true;
     applyStaticI18n();
     renderAll();
@@ -1856,7 +2060,10 @@ function bindEvents() {
 
   document.getElementById('toggle-pool-btn').addEventListener('click', () => {
     uiState.poolCollapsed = !uiState.poolCollapsed;
+    uiState.lastPoolRenderKey = '';
+    uiState.lastSeatRenderKey = '';
     renderPool();
+    renderSeatStrip();
   });
 
   document.getElementById('refresh-convs-btn').addEventListener('click', async () => {
@@ -1876,13 +2083,7 @@ function bindEvents() {
     });
     if (res.ok && res.meeting) {
       uiState.meetingId = res.meeting.id;
-      uiState.stopNotice = null;
-      uiState.minutesDraft = null;
-      uiState.minutesDirty = false;
-      uiState.defaultMinutesDir = '';
-      uiState.writebackInstruction = '';
-      uiState.lastStageRenderKey = '';
-      uiState.hasUnreadBelow = false;
+      resetRoomScopedState();
       await fetchState({ includeConversations: true, force: true });
     }
   });
@@ -1894,30 +2095,19 @@ function bindEvents() {
     const nextId = ev.target.value;
     if (!nextId || nextId === uiState.meetingId) return;
     uiState.meetingId = nextId;
-    uiState.stopNotice = null;
-    uiState.minutesDraft = null;
-    uiState.minutesDirty = false;
-    uiState.defaultMinutesDir = '';
-    uiState.writebackInstruction = '';
-    uiState.lastSeatRenderKey = '';
-    uiState.lastDispatchRenderKey = '';
-    uiState.lastStageRenderKey = '';
-    uiState.hasUnreadBelow = false;
+    resetRoomScopedState();
     await fetchState({ includeConversations: true, force: true });
   });
 
-  const setAdvancedOpen = async (nextOpen) => {
+  const setAdvancedOpen = (nextOpen) => {
+    const stageBody = document.getElementById('stage-body');
+    const keepBottom = stageBody && isStageNearBottom(stageBody, 80);
     uiState.advancedOpen = Boolean(nextOpen);
+    uiState.lastPoolRenderKey = '';
     uiState.lastSeatRenderKey = '';
     uiState.lastStageRenderKey = '';
-    if (!uiState.advancedOpen && uiState.activeMeeting?.view_mode !== 'timeline' && uiState.meetingId) {
-      await apiPost('/api/meetings/update', {
-        meetingId: uiState.meetingId,
-        view_mode: 'timeline',
-      });
-      await fetchState({ force: true });
-      return;
-    }
+    uiState.forceMinutesRender = true;
+    if (keepBottom) uiState.forceScrollBottom = true;
     renderAll();
   };
 
@@ -1933,10 +2123,11 @@ function bindEvents() {
   document.getElementById('cross-review-btn').addEventListener('click', handleCrossReview);
   document.getElementById('open-minutes-btn').addEventListener('click', async () => {
     uiState.forceMinutesRender = true;
-    await apiPost('/api/meetings/update', {
+    const res = await apiPost('/api/meetings/update', {
       meetingId: uiState.meetingId,
       view_mode: 'minutes',
     });
+    if (!res.ok) showToast(formatApiError(res, 'toastStartFailed'));
     await fetchState({ force: true });
   });
   document.getElementById('open-cleanup-btn').addEventListener('click', openCleanupDialog);
@@ -2003,20 +2194,22 @@ function bindEvents() {
 
   for (const btn of document.querySelectorAll('[data-mode]')) {
     btn.addEventListener('click', async () => {
-      await apiPost('/api/meetings/update', {
+      const res = await apiPost('/api/meetings/update', {
         meetingId: uiState.meetingId,
         mode: btn.dataset.mode,
       });
+      if (!res.ok) showToast(formatApiError(res, 'toastStartFailed'));
       await fetchState({ force: true });
     });
   }
 
   for (const btn of document.querySelectorAll('[data-view]')) {
     btn.addEventListener('click', async () => {
-      await apiPost('/api/meetings/update', {
+      const res = await apiPost('/api/meetings/update', {
         meetingId: uiState.meetingId,
         view_mode: btn.dataset.view,
       });
+      if (!res.ok) showToast(formatApiError(res, 'toastStartFailed'));
       await fetchState({ force: true });
     });
   }

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -16,6 +16,11 @@ import {
 } from '../sidecars/meeting_room/lib/guardrails.mjs';
 import { MeetingBus } from '../sidecars/meeting_room/lib/meeting_bus.mjs';
 import { MinutesManager } from '../sidecars/meeting_room/lib/minutes.mjs';
+import {
+  generateSessionToken,
+  injectSessionMeta,
+  verifyPostRequest,
+} from '../sidecars/meeting_room/lib/security.mjs';
 import { MeetingStore } from '../sidecars/meeting_room/lib/store.mjs';
 
 const FAST_GUARDRAILS = {
@@ -1105,20 +1110,37 @@ test('5-turn cap: default MAX_AUTO_HOPS=5 allows 5-hop cyclic Round-Robin and bl
     assert.ok(d5[2].prompt.includes('Beta第2輪'));
     assert.ok(d5[4].prompt.includes('Beta第4輪'));
 
-    // Passing turns: 6 creates 6 slots, executes 1..5, and stops hop 6 cleanly
+    // 1 turn with >1 seats means 1 total reply (consistent semantics with turns=2..5)
+    const mSingleTurn = store.createMeeting('單回合三席測試');
+    store.addSeat(mSingleTurn.id, { convId: 'c-a', alias: 'S1' });
+    store.addSeat(mSingleTurn.id, { convId: 'c-b', alias: 'S2' });
+    store.addSeat(mSingleTurn.id, { convId: 'c-c', alias: 'S3' });
+    const res1 = await bus.startRound({
+      meetingId: mSingleTurn.id,
+      mode: 'round_robin',
+      prompt: 'turns=1 僅首席回覆一次',
+      turns: 1,
+    });
+    assert.equal(res1.ok, true);
+    assert.equal(res1.totalTurns, 1);
+    assert.equal(res1.skippedSeats, 2);
+    await waitFor(() => store.listActiveDispatches(mSingleTurn.id).length === 0, 5000);
+    assert.equal(store.listDispatchesForRound(mSingleTurn.id, res1.roundId).length, 1);
+
+    // Passing turns: 6 is capped by server at MAX_AUTO_HOPS (5), creating 5 executable turns
     const res6 = await bus.startRound({
       meetingId: m.id,
       mode: 'round_robin',
-      prompt: '測試第 6 回合上限攔截',
+      prompt: '測試第 6 回合伺服器上限截斷',
       turns: 6,
     });
     assert.equal(res6.ok, true);
+    assert.equal(res6.cappedTurns, true);
+    assert.equal(res6.totalTurns, 5);
     await waitFor(() => store.listActiveDispatches(m.id).length === 0, 5000);
     const d6 = store.listDispatchesForRound(m.id, res6.roundId);
-    assert.equal(d6.length, 6);
+    assert.equal(d6.length, 5);
     assert.equal(d6[4].status, 'done');
-    assert.equal(d6[5].status, 'stopped');
-    assert.ok(d6[5].reason.includes('最多 5 跳'));
   } finally {
     bus.dispose();
     store.close();
@@ -1294,7 +1316,7 @@ test('computeStateVersion reflects cross-meeting creation, rename, close, and de
   }
 });
 
-test('Frontend app.js parses cleanly and preserves timeline scroll state', () => {
+test('Frontend app.js & styles.css parse cleanly and include scroll, security & responsive guards', () => {
   const appPath = join(import.meta.dirname, '..', 'sidecars', 'meeting_room', 'web', 'app.js');
   const code = readFileSync(appPath, 'utf8');
   assert.doesNotThrow(() => new vm.Script(code, { filename: 'app.js' }));
@@ -1306,15 +1328,32 @@ test('Frontend app.js parses cleanly and preserves timeline scroll state', () =>
     'hasUnreadBelow',
     'forceScrollBottom',
     'jump-latest-btn',
+    'getEffectiveViewMode',
+    'resetRoomScopedState',
+    'fetchSeq',
+    'uiState.sending',
+    'X-MR-Client',
+    'mr-session-token',
+    'formatApiError',
+    'formatDispatchReason',
   ]) {
     assert.ok(code.includes(token), `app.js should include ${token}`);
   }
+  const cssPath = join(import.meta.dirname, '..', 'sidecars', 'meeting_room', 'web', 'styles.css');
+  const css = readFileSync(cssPath, 'utf8');
+  assert.ok(css.includes('@media (max-width: 560px)'));
+  assert.ok(css.includes('.app-root:not(.is-advanced) .mr-pool'));
 });
 
-test('Quick Mode defaults: round_robin default room, 1-seat cap, 5-turn selector, and folded advanced controls', async () => {
+test('Quick Mode defaults: round_robin default room, 1-seat cap, 5-turn selector, preserve mode & folded controls', async () => {
   const store = new MeetingStore(':memory:');
   const agyClient = createMockAgyClient();
-  const bus = new MeetingBus({ store, agyClient, guardrails: FAST_GUARDRAILS });
+  agyClient.defaultAutoReply = () => 'ok';
+  const bus = new MeetingBus({
+    store,
+    agyClient,
+    guardrails: { ...FAST_GUARDRAILS, AUTO_COOLDOWN_MS: 0 },
+  });
   try {
     const m = store.createMeeting('快速場次');
     assert.equal(m.mode, 'round_robin');
@@ -1328,7 +1367,10 @@ test('Quick Mode defaults: round_robin default room, 1-seat cap, 5-turn selector
     });
     assert.equal(res1.ok, true);
     assert.equal(res1.dispatches.length, 1, '1-seat room with turns=5 must dispatch only 1 turn');
+    await waitFor(() => store.listActiveDispatches(m.id).length === 0, 3000);
 
+    // Preserve Advanced directed mode preference when Quick send sets persistMode: false
+    store.updateMeeting(m.id, { mode: 'directed' });
     const { seat: s2 } = store.addSeat(m.id, { convId: 'conv-two', alias: 'Peer' });
     assert.ok(s1.id && s2.id);
     const res2 = await bus.startRound({
@@ -1336,9 +1378,11 @@ test('Quick Mode defaults: round_robin default room, 1-seat cap, 5-turn selector
       mode: 'round_robin',
       prompt: '雙席自動接力測試',
       turns: 5,
+      persistMode: false,
     });
     assert.equal(res2.ok, true);
     assert.equal(res2.dispatches.length, 5, '2-seat room with turns=5 must schedule 5 sequential turns');
+    assert.equal(store.getMeeting(m.id).mode, 'directed', 'Quick send with persistMode:false must preserve saved mode');
 
     const htmlPath = join(import.meta.dirname, '..', 'sidecars', 'meeting_room', 'web', 'index.html');
     const html = readFileSync(htmlPath, 'utf8');
@@ -1355,4 +1399,345 @@ test('Quick Mode defaults: round_robin default room, 1-seat cap, 5-turn selector
     bus.dispose();
     store.close();
   }
+});
+
+test('Opus Review #1 & #2: manual Wake Now works past hop cap, and mid-relay mode switch does not stall', async () => {
+  const store = new MeetingStore(':memory:');
+  const agy = createMockAgyClient();
+  let callNum = 0;
+  agy.defaultAutoReply = () => `Reply-${++callNum}`;
+  const bus = new MeetingBus({
+    store,
+    agyClient: agy,
+    guardrails: { ...FAST_GUARDRAILS, MAX_AUTO_HOPS: 2, AUTO_COOLDOWN_MS: 0 },
+  });
+
+  try {
+    const m = store.createMeeting('接力韌性');
+    store.addSeat(m.id, { convId: 'c-1', alias: 'S1' });
+    store.addSeat(m.id, { convId: 'c-2', alias: 'S2' });
+    store.addSeat(m.id, { convId: 'c-3', alias: 'S3' });
+
+    // Omitting turns runs 1 pass (3 slots), stopping hop 3 at MAX_AUTO_HOPS=2
+    const r = await bus.startRound({ meetingId: m.id, mode: 'round_robin', prompt: '測試手動接續第3席' });
+    assert.equal(r.ok, true);
+    await waitFor(() => store.listActiveDispatches(m.id).length === 0, 3000);
+
+    const hop3 = store.listDispatchesForRound(m.id, r.roundId)[2];
+    assert.equal(hop3.status, 'stopped');
+    assert.equal(hop3.reason_code, 'max_auto_hops');
+
+    // Manual Wake Now must exempt hop > maxHops and finish S3 cleanly
+    const wake = await bus.forceSendDispatch(hop3.id);
+    assert.equal(wake.ok, true);
+    await waitFor(() => store.listActiveDispatches(m.id).length === 0, 3000);
+    assert.equal(store.getDispatch(hop3.id).status, 'done');
+
+    // Switching meeting mode mid-relay must NOT stall queued hops, and overlapping startRound must be rejected
+    const bus3 = new MeetingBus({
+      store,
+      agyClient: agy,
+      guardrails: { ...FAST_GUARDRAILS, MAX_AUTO_HOPS: 5, AUTO_COOLDOWN_MS: 0 },
+    });
+    try {
+      const m2 = store.createMeeting('中途切模式');
+      store.addSeat(m2.id, { convId: 'c-a', alias: 'A' });
+      store.addSeat(m2.id, { convId: 'c-b', alias: 'B' });
+      const origSend = agy.sendToConversation.bind(agy);
+      agy.sendToConversation = async (convId, content, opts) => {
+        store.updateMeeting(m2.id, { mode: 'directed' });
+        return await origSend(convId, content, opts);
+      };
+      const startP = bus3.startRound({ meetingId: m2.id, mode: 'round_robin', prompt: '接力3回合', turns: 3 });
+      // Concurrent call while active must reject
+      const overlap = await bus3.startRound({ meetingId: m2.id, mode: 'directed', prompt: '@A 撞車' });
+      assert.equal(overlap.ok, false);
+      assert.equal(overlap.errorCode, 'round_already_running');
+
+      const r2 = await startP;
+      assert.equal(r2.ok, true);
+      await waitFor(() => store.listActiveDispatches(m2.id).length === 0, 4000);
+      const dispatches = store.listDispatchesForRound(m2.id, r2.roundId);
+      assert.deepEqual(
+        dispatches.map((d) => d.status),
+        ['done', 'done', 'done'],
+      );
+    } finally {
+      bus3.dispose();
+    }
+  } finally {
+    bus.dispose();
+    store.close();
+  }
+});
+
+test('Opus Review #3: findTurnReply & watcher skip UNKNOWN runState and wait for IDLE', async () => {
+  const tmpRoot = mkdtempSync(join(tmpdir(), 'mr-unk-'));
+  try {
+    const convId = 'conv-unknown-state';
+    const logsDir = join(tmpRoot, 'brain', convId, '.system_generated', 'logs');
+    mkdirSync(logsDir, { recursive: true });
+    writeFileSync(
+      join(logsDir, 'transcript_full.jsonl'),
+      [
+        JSON.stringify({ type: 'USER_INPUT', status: 'DONE', content: '[MR-TURN:u1] check' }),
+        JSON.stringify({ type: 'PLANNER_RESPONSE', status: 'DONE', model: 'flash', content: 'Intermediate note' }),
+      ].join('\n') + '\n',
+      'utf8',
+    );
+    const client = new AgyClient({ appDataDir: tmpRoot });
+    assert.equal(client.findTurnReply(convId, 'u1', 0, 'UNKNOWN').found, false);
+    assert.equal(client.findTurnReply(convId, 'u1', 0, '').found, false);
+    assert.equal(client.findTurnReply(convId, 'u1', 0, 'RUN_STATE_IDLE').found, true);
+
+    // Simulate transient UNKNOWN GetConversation ticks in MeetingBus watcher
+    const store = new MeetingStore(':memory:');
+    let stateChecks = 0;
+    const mockAgy = createMockAgyClient();
+    mockAgy.getConversationState = async (cid) => {
+      stateChecks += 1;
+      if (stateChecks <= 3) return { ok: false, httpStatus: 503, runState: 'UNKNOWN' };
+      return { ok: true, id: cid, runState: 'RUN_STATE_IDLE' };
+    };
+    mockAgy.findTurnReply = (cid, tid, base, runState) => {
+      if (runState !== 'RUN_STATE_IDLE') {
+        throw new Error('findTurnReply must NOT be called when runState is UNKNOWN');
+      }
+      return { found: true, content: 'Recovered after IDLE', model: 'flash', inputTokens: 1, outputTokens: 2, cacheReadTokens: 0 };
+    };
+    const bus = new MeetingBus({ store, agyClient: mockAgy, guardrails: FAST_GUARDRAILS });
+    try {
+      const m = store.ensureDefaultMeeting();
+      store.addSeat(m.id, { convId: 'conv-flaky', alias: 'Flaky' });
+      await bus.startRound({ meetingId: m.id, mode: 'round_robin', prompt: 'Wait past UNKNOWN' });
+      await waitFor(() => store.listActiveDispatches(m.id).length === 0, 3000);
+      assert.ok(store.listMessages(m.id).some((x) => x.content === 'Recovered after IDLE'));
+    } finally {
+      bus.dispose();
+      store.close();
+    }
+  } finally {
+    rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('Opus Review #5 & #6 & #8: closed-room guard, minutes cross-room/symlink check & startup orphan recovery', async () => {
+  const tmpDir = mkdtempSync(join(tmpdir(), 'mr-sec-'));
+  const allowedDir = join(tmpDir, 'allowed');
+  const outsideDir = join(tmpDir, 'outside');
+  mkdirSync(allowedDir, { recursive: true });
+  mkdirSync(outsideDir, { recursive: true });
+  symlinkSync(outsideDir, join(allowedDir, 'escape-link'));
+  const dotNotesDir = join(allowedDir, '..notes');
+
+  const store = new MeetingStore(':memory:');
+  const agy = createMockAgyClient();
+  agy.defaultAutoReply = () => 'Done';
+  const bus = new MeetingBus({ store, agyClient: agy, guardrails: FAST_GUARDRAILS });
+  const gf = new GoldfishManager({ store, agyClient: agy, bus });
+  const mins = new MinutesManager({ store, agyClient: agy, config: { dataDir: allowedDir }, allowedBaseDir: allowedDir });
+
+  try {
+    const mA = store.createMeeting('Room A');
+    const mB = store.createMeeting('Room B');
+    const seatA = store.addSeat(mA.id, { convId: 'c-a', alias: 'A' }).seat;
+    store.appendMessage({
+      meeting_id: mA.id,
+      round_id: 'r1',
+      turn_id: 't1',
+      sender_kind: 'seat',
+      sender_conv_id: 'c-a',
+      sender_label: 'A',
+      mode: 'round_robin',
+      content: 'Important summary',
+    });
+    const minA = await mins.generateMinutes({ meetingId: mA.id, useAi: false, lang: 'en' });
+    assert.equal(minA.ok, true);
+
+    // Reject saving Room A's minutesId into Room B
+    const mismatch = await mins.saveMinutesToFile({
+      meetingId: mB.id,
+      minutesId: minA.minutes.id,
+      targetDir: allowedDir,
+      lang: 'en',
+    });
+    assert.equal(mismatch.ok, false);
+    assert.equal(mismatch.errorCode, 'minutes_room_mismatch');
+    assert.equal(store.getMinutes(minA.minutes.id).meeting_id, mA.id);
+
+    // Symlink escape rejected, legitimate '..notes' folder allowed
+    const symEscape = await mins.saveMinutesToFile({
+      meetingId: mA.id,
+      minutesId: minA.minutes.id,
+      targetDir: join(allowedDir, 'escape-link', 'sub'),
+      lang: 'en',
+    });
+    assert.equal(symEscape.ok, false);
+    assert.equal(symEscape.errorCode, 'minutes_path_outside_allowed');
+
+    const dotOk = await mins.saveMinutesToFile({
+      meetingId: mA.id,
+      minutesId: minA.minutes.id,
+      targetDir: dotNotesDir,
+      lang: 'en',
+    });
+    assert.equal(dotOk.ok, true);
+
+    // Orphan recovery resets stuck dispatches & running room
+    const dOrphan = store.createDispatch({
+      meeting_id: mB.id,
+      round_id: 'r-orph',
+      turn_id: 't-orph',
+      seat_id: seatA.id,
+      conv_id: 'c-b',
+      seat_label: 'B',
+      status: 'waiting_reply',
+    });
+    store.updateMeeting(mB.id, { status: 'running' });
+    const rec = store.recoverOrphanedDispatches();
+    assert.equal(rec.recoveredDispatches, 1);
+    assert.equal(rec.resetMeetings, 1);
+    assert.equal(store.getDispatch(dOrphan.id).status, 'stopped');
+    assert.equal(store.getDispatch(dOrphan.id).reason_code, 'sidecar_restarted');
+    assert.equal(store.getMeeting(mB.id).status, 'idle');
+
+    // Close mA and verify NO mutation/action reopens or writes to it
+    store.closeMeeting(mA.id);
+    assert.equal(store.updateMeeting(mA.id, { status: 'running', title: 'Hijacked' }), null);
+    assert.equal(store.getMeeting(mA.id).status, 'closed');
+    assert.throws(() => store.addSeat(mA.id, { convId: 'c-new', alias: 'New' }), /meeting_closed/);
+
+    const rStartClosed = await bus.startRound({ meetingId: mA.id, mode: 'round_robin', prompt: 'Wake closed', lang: 'en' });
+    assert.equal(rStartClosed.ok, false);
+    assert.equal(rStartClosed.errorCode, 'meeting_closed');
+    const rXRevClosed = await bus.startCrossReview({ meetingId: mA.id, lang: 'en' });
+    assert.equal(rXRevClosed.errorCode, 'meeting_closed');
+    const rExClosed = await bus.exchangeReplies({ meetingId: mA.id, lang: 'en' });
+    assert.equal(rExClosed.errorCode, 'meeting_closed');
+    const rWbClosed = await bus.dispatchApprovedWriteback({
+      meetingId: mA.id,
+      seatId: seatA.id,
+      instruction: 'edit',
+      approved: true,
+      lang: 'en',
+    });
+    assert.equal(rWbClosed.errorCode, 'meeting_closed');
+    const rGfClosed = await gf.spawnGoldfish({ meetingId: mA.id, lang: 'en' });
+    assert.equal(rGfClosed.errorCode, 'meeting_closed');
+    const rMinClosed = await mins.generateMinutes({ meetingId: mA.id, lang: 'en' });
+    assert.equal(rMinClosed.errorCode, 'meeting_closed');
+    assert.equal(store.getMeeting(mA.id).status, 'closed');
+  } finally {
+    bus.dispose();
+    store.close();
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Opus Review #7, #10 & #11: partial Goldfish failure, zero CJK in EN errors, and CSRF verifyPostRequest', async () => {
+  // #7 partial cleanup failure preserves failed Goldfish whitelist row
+  const store = new MeetingStore(':memory:');
+  const agy = createMockAgyClient();
+  agy.deleteConversation = async (convId) => {
+    if (convId.startsWith('gf-2')) {
+      return { ok: false, httpStatus: 500, error: 'backend timeout' };
+    }
+    return { ok: true, httpStatus: 200, body: {} };
+  };
+  const bus = new MeetingBus({ store, agyClient: agy, guardrails: FAST_GUARDRAILS });
+  const gf = new GoldfishManager({ store, agyClient: agy, bus });
+  try {
+    const m = store.createMeeting('Cleanup Test');
+    const g1 = await gf.spawnGoldfish({ meetingId: m.id, lang: 'en' });
+    const g2 = await gf.spawnGoldfish({ meetingId: m.id, lang: 'en' });
+    const clean = await gf.cleanupGoldfish({
+      meetingId: m.id,
+      convIds: [g1.seat.conv_id, g2.seat.conv_id],
+      confirmed: true,
+      lang: 'en',
+    });
+    assert.equal(clean.ok, false);
+    assert.equal(clean.deleted.length, 1);
+    assert.equal(clean.failed.length, 1);
+    assert.equal(store.listActiveGoldfish(m.id).length, 1);
+    assert.equal(store.listActiveGoldfish(m.id)[0].conv_id, g2.seat.conv_id);
+
+    // #10 zero Chinese characters in EN errors & reasons
+    const hasCjk = (s) => /[\u4e00-\u9fff]/.test(String(s || ''));
+    const emptyPrompt = await bus.startRound({ meetingId: m.id, prompt: '   ', lang: 'en' });
+    assert.equal(hasCjk(emptyPrompt.error), false);
+    const dirErr = await bus.startRound({ meetingId: m.id, mode: 'directed', prompt: 'no mention', lang: 'en' });
+    assert.equal(hasCjk(dirErr.error), false);
+    const mEmpty = store.createMeeting('No Seats');
+    const noSeat = await bus.startRound({ meetingId: mEmpty.id, mode: 'round_robin', prompt: 'hi', lang: 'en' });
+    assert.equal(hasCjk(noSeat.error), false);
+    const pol = evaluateAutoDispatchPolicy({ hop: 6, seat: { alias: 'A', auto_wake: true }, lang: 'en' });
+    assert.equal(hasCjk(pol.reason), false);
+  } finally {
+    bus.dispose();
+    store.close();
+  }
+
+  // #11 CSRF security helpers
+  const token = generateSessionToken();
+  const injected = injectSessionMeta('<html><head><title>x</title></head><body></body></html>', token);
+  assert.ok(injected.includes(`<meta name="mr-session-token" content="${token}" />`));
+
+  const valid = verifyPostRequest({
+    data: { _mrToken: token },
+    req: {
+      headers: {
+        'x-mr-client': '1',
+        'x-mr-token': token,
+        'content-type': 'application/json',
+        origin: 'http://127.0.0.1:43210',
+        host: '127.0.0.1:43210',
+      },
+    },
+    sessionToken: token,
+    webPort: 43210,
+  });
+  assert.equal(valid.ok, true);
+
+  assert.equal(
+    verifyPostRequest({
+      data: {},
+      req: { headers: { 'x-mr-client': '1', 'content-type': 'application/json' } },
+      sessionToken: token,
+    }).reason,
+    'invalid_token',
+  );
+  assert.equal(
+    verifyPostRequest({
+      data: { _mrToken: token },
+      req: { headers: { 'content-type': 'application/json' } },
+      sessionToken: token,
+    }).reason,
+    'missing_client_header',
+  );
+  assert.equal(
+    verifyPostRequest({
+      data: { _mrToken: token },
+      req: { headers: { 'x-mr-client': '1', 'content-type': 'text/plain' } },
+      sessionToken: token,
+    }).reason,
+    'invalid_content_type',
+  );
+  assert.equal(
+    verifyPostRequest({
+      data: { _mrToken: token },
+      req: { headers: { 'x-mr-client': '1', 'content-type': 'application/json', origin: 'https://evil.example' } },
+      sessionToken: token,
+    }).reason,
+    'invalid_origin',
+  );
+  assert.equal(
+    verifyPostRequest({
+      data: { _mrToken: token },
+      req: { headers: { 'x-mr-client': '1', 'content-type': 'application/json', host: 'evil.example:43210' } },
+      sessionToken: token,
+      webPort: 43210,
+    }).reason,
+    'invalid_host',
+  );
 });

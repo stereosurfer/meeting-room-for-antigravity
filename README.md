@@ -1,6 +1,6 @@
 # Meeting Room for Antigravity
 
-Bring multiple existing Antigravity Desktop conversations into one clean roundtable. Opens by default in **Quick Mode** (`v0.6.0`): add conversations, send your prompt once, and participants reply automatically one after another (default **5 turns**, adjustable `1–5`). Click **Advanced** anytime for Directed/Blind/Exchange controls, dual-model Goldfish red-team reviews, Round 2 cross-critique, four-column Markdown minutes with human-approved writeback, and room lifecycle controls.
+Bring multiple existing Antigravity Desktop conversations into one clean roundtable. Opens by default in **Quick Mode** (`v0.6.1`): add conversations, send your prompt once, and participants reply automatically one after another (default **5 turns**, adjustable `1–5`). Click **Advanced** anytime for Directed/Blind/Exchange controls, dual-model Goldfish red-team reviews, Round 2 cross-critique, four-column Markdown minutes with human-approved writeback, and room lifecycle controls.
 
 - **Bilingual UI & Prompts (`EN` / `繁中`)**: Auto-detects UI language on startup (`?lang=`, saved preference, or browser locale) and lets you switch instantly between **English** and **Traditional Chinese** from the top bar. Both the UI and backend meeting/Goldfish/minutes prompts follow the active language.
 - **Zero External Dependencies**: Runs on Antigravity Desktop (`hub-2.38+`) using Node.js 22+ built-ins (`node:sqlite`, `fetch`) with no `npm install` step.
@@ -43,8 +43,9 @@ Bring multiple existing Antigravity Desktop conversations into one clean roundta
 
 - **Instant Stop-All**: Clears pending queues, aborts reply watchers, bumps the round abort epoch, and surfaces 1-click jump buttons for any mid-turn conversations so nothing auto-resumes.
 - **Relay & Capture Protection**: Enforces `MAX_AUTO_HOPS = 5` (configurable 1–5 continuous turns in UI), per-seat **2-second auto-wakeup cooldown** (`AUTO_COOLDOWN_MS`), per-hour wakeup cap (`AUTO_MAX_PER_HOUR = 30`), fair per-speaker delta budgeting (`MAX_CONTEXT_DELTA_CHARS = 12000`), `SYSTEM_MESSAGE` turn-boundary guards in `findTurnReply`, and explicit `[MR-TURN:<id>]` read-only discussion prefixes on meeting rounds.
-- **Loopback & Credential Isolation**: Sidecar binds strictly to `127.0.0.1` via `SidecarApp`. `ANTIGRAVITY_CSRF_TOKEN` stays in server memory only and is redacted from diagnostic summaries (`<SET len=N>`).
-- **Atomic File Safety**: Minutes export validates paths against user home (`homedir()`) and writes via temp file + `renameSync`.
+- **Loopback & Request Security**: Sidecar binds strictly to `127.0.0.1` via `SidecarApp`. Every mutating POST route validates a per-process session token (`mr-session-token` / `X-MR-Token`), custom header (`X-MR-Client`), JSON `Content-Type`, and loopback `Origin`/`Host`. `ANTIGRAVITY_CSRF_TOKEN` stays in server memory only.
+- **Orphan & Lifecycle Safety**: Sidecar startup reconciles any interrupted `waiting_reply` / `queued_*` dispatches (`sidecar_restarted`), closed rooms block edits/dispatches, and Room Deletion preserves the `goldfish_registry` whitelist if any Goldfish cleanup fails.
+- **Atomic File Safety**: Minutes export resolves symlinks with `realpathSync`, validates paths against user home (`homedir()`), rejects cross-room overwrites, and writes via temp file + `renameSync`.
 
 ---
 
@@ -105,6 +106,7 @@ meeting-room-for-antigravity/
 │   ├── main.mjs                       # SidecarApp HTTP API & static asset host
 │   ├── lib/
 │   │   ├── config.mjs                 # Guardrail constants, lang normalizer & sanitized env loader
+│   │   ├── security.mjs               # Per-process CSRF session token & Origin/Host/header verification
 │   │   ├── agy_client.mjs             # ConversationService, project name resolver, agentapi, transcripts
 │   │   ├── store.mjs                  # SQLite WAL schema (meetings, seats, messages, dispatches, goldfish, minutes, writebacks)
 │   │   ├── guardrails.mjs             # @mentions, bilingual read-only/blind/cross-review framing, hop & cooldown checks

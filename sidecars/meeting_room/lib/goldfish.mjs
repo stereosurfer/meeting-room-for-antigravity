@@ -46,12 +46,23 @@ export class GoldfishManager {
     rolePrompt = '',
     lang = 'zh-Hant',
   } = {}) {
+    const isEn = normalizeLang(lang) === 'en';
     const meeting = this.store.getMeeting(meetingId);
     if (!meeting) {
-      return { ok: false, error: '找不到指定的會議室場次' };
+      return {
+        ok: false,
+        errorCode: 'meeting_not_found',
+        error: isEn ? 'Meeting room not found' : '找不到指定的會議室場次',
+      };
+    }
+    if (meeting.status === 'closed') {
+      return {
+        ok: false,
+        errorCode: 'meeting_closed',
+        error: isEn ? 'This meeting room is already closed' : '此會議室已結束，無法加入金魚席位',
+      };
     }
 
-    const isEn = normalizeLang(lang) === 'en';
     const activeList = this.store.listActiveGoldfish(meetingId);
     const cleanModel = String(model || 'claude-sonnet-5-5-high').trim() || 'claude-sonnet-5-5-high';
     const cleanAlias =
@@ -74,9 +85,14 @@ export class GoldfishManager {
     });
 
     if (!createRes.ok || !createRes.convId) {
+      const reason = createRes.error || `HTTP ${createRes.httpStatus}`;
       return {
         ok: false,
-        error: `建立金魚對話失敗（model=${cleanModel}）：${createRes.error || `HTTP ${createRes.httpStatus}`}`,
+        errorCode: 'goldfish_spawn_failed',
+        params: { model: cleanModel, reason },
+        error: isEn
+          ? `Failed to create Goldfish chat (model=${cleanModel}): ${reason}`
+          : `建立金魚對話失敗（model=${cleanModel}）：${reason}`,
       };
     }
 
@@ -112,12 +128,27 @@ export class GoldfishManager {
     rolePrompt = '',
     lang = 'zh-Hant',
   } = {}) {
+    const isEn = normalizeLang(lang) === 'en';
     const meeting = this.store.getMeeting(meetingId);
     if (!meeting) {
-      return { ok: false, error: '找不到指定的會議室場次', seats: [], errors: [] };
+      return {
+        ok: false,
+        errorCode: 'meeting_not_found',
+        error: isEn ? 'Meeting room not found' : '找不到指定的會議室場次',
+        seats: [],
+        errors: [],
+      };
+    }
+    if (meeting.status === 'closed') {
+      return {
+        ok: false,
+        errorCode: 'meeting_closed',
+        error: isEn ? 'This meeting room is already closed' : '此會議室已結束，無法加入金魚席位',
+        seats: [],
+        errors: [],
+      };
     }
 
-    const isEn = normalizeLang(lang) === 'en';
     const modelPair = Array.isArray(models) && models.length > 0 ? models.slice(0, 2) : ['claude-sonnet-5-5-high', 'pro'];
     const seats = [];
     const errors = [];
@@ -134,12 +165,13 @@ export class GoldfishManager {
       if (res.ok && res.seat) {
         seats.push(res.seat);
       } else {
-        errors.push({ model: modelId, error: res.error || '建立失敗' });
+        errors.push({ model: modelId, error: res.error || (isEn ? 'Create failed' : '建立失敗') });
       }
     }
 
     return {
       ok: seats.length > 0,
+      ...(seats.length === 0 && errors[0]?.error ? { error: errors[0].error, errorCode: 'goldfish_spawn_failed' } : {}),
       seats,
       errors,
       goldfish: this.store.listActiveGoldfish(meetingId),
@@ -147,12 +179,25 @@ export class GoldfishManager {
     };
   }
 
-  async cleanupGoldfish({ meetingId, convIds = [], confirmed = false } = {}) {
+  async cleanupGoldfish({ meetingId, convIds = [], confirmed = false, lang = 'zh-Hant' } = {}) {
+    const isEn = normalizeLang(lang) === 'en';
     if (!confirmed) {
-      return { ok: false, error: '必須經過彈窗勾選確認才能刪除臨時席位' };
+      return {
+        ok: false,
+        errorCode: 'goldfish_cleanup_needs_confirm',
+        error: isEn
+          ? 'Confirmation is required before deleting temporary seats'
+          : '必須經過彈窗勾選確認才能刪除臨時席位',
+      };
     }
     if (!Array.isArray(convIds) || convIds.length === 0) {
-      return { ok: false, error: '請至少勾選一個待清理的金魚臨時席' };
+      return {
+        ok: false,
+        errorCode: 'goldfish_cleanup_needs_selection',
+        error: isEn
+          ? 'Select at least one Goldfish conversation to clean up'
+          : '請至少勾選一個待清理的金魚臨時席',
+      };
     }
 
     const uniqueIds = [...new Set(convIds.map((id) => String(id || '').trim()).filter(Boolean))];
@@ -164,7 +209,9 @@ export class GoldfishManager {
       if (!this.store.isWhitelistedGoldfish(meetingId, convId)) {
         blocked.push({
           convId,
-          reason: '非本場金魚白名單臨時對話，已依刪除保護硬牆攔截',
+          reason: isEn
+            ? 'Blocked by delete guardrail: not in this room Goldfish whitelist'
+            : '非本場金魚白名單臨時對話，已依刪除保護硬牆攔截',
         });
         continue;
       }
